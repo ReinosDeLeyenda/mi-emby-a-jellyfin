@@ -1,0 +1,47 @@
+import sys
+import tkinter as tk
+from tkinter import messagebox
+
+try:
+    import config
+except ImportError:
+    root = tk.Tk()
+    root.withdraw()
+    messagebox.showerror(
+        "Error de configuración",
+        "No se encontró 'config.py'.\nAsegúrate de que esté en la misma carpeta."
+    )
+    sys.exit(1)
+
+
+def construir_url(base, puerto):
+    if not base:
+        return ""
+    base = base.rstrip("/")
+    return f"{base}:{puerto}" if puerto else base
+
+
+EMBY_BASE = construir_url(getattr(config, "EMBY_URL", ""), getattr(config, "EMBY_PORT", ""))
+EMBY_KEY = getattr(config, "EMBY_API_KEY", "")
+
+JELLYFIN_BASE = construir_url(getattr(config, "JELLYFIN_URL", ""), getattr(config, "JELLYFIN_PORT", ""))
+JELLYFIN_KEY = getattr(config, "JELLYFIN_API_KEY", "")
+
+PLEX_BASE = construir_url(getattr(config, "PLEX_URL", ""), getattr(config, "PLEX_PORT", 32400))
+PLEX_TOKEN = getattr(config, "PLEX_TOKEN", "")
+
+TEMP_PASSWORD = getattr(config, "TEMP_PASSWORD", "123456")
+
+EMBY_HEADERS = {
+    "X-Emby-Token": EMBY_KEY,
+    "Content-Type": "application/json",
+}
+
+JF_HEADERS = {
+    "Authorization": f'MediaBrowser Token="{JELLYFIN_KEY}"',
+    "Content-Type": "application/json",
+}
+
+PLEX_HEADERS = {
+    "X-Plex-Token": PLEX_TOKEN,
+}
