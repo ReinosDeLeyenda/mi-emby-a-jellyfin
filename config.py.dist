@@ -1,0 +1,14 @@
+﻿# Renombra este archivo a config.py y rellena tus datos reales
+
+# --- CONFIGURACIÓN DE EMBY ---
+EMBY_URL = "http://localhost"
+EMBY_PORT = 8096
+EMBY_API_KEY = "TU_API_KEY_DE_EMBY"
+
+# --- CONFIGURACIÓN DE JELLYFIN ---
+JELLYFIN_URL = "http://localhost"
+JELLYFIN_PORT = 8097
+JELLYFIN_API_KEY = "TU_API_KEY_DE_JELLYFIN"
+
+# Contraseña temporal para los nuevos usuarios (déjalo en "" para sin contraseña)
+TEMP_PASSWORD = "PasswordTemporal123!"
