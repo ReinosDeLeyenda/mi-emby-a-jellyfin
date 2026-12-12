@@ -79,7 +79,7 @@ class TabDiagnostico:
             textvariable=self.filtro_var,
             values=[
                 "Todos",
-                "Solo Series", "Series con exceso de capítulos",
+                "Solo Series", "Series con exceso de capítulos", "Episodios mal nombrados", "Archivos corruptos / 0 bytes",
                 "Solo Películas",
                 "Falso positivo en EMBY",
                 "Falso positivo en JELLYFIN",
@@ -143,7 +143,7 @@ class TabDiagnostico:
         self.context_menu.add_command(label="📂 Abrir ubicación del archivo", command=self.abrir_ubicacion_archivo)
         self.context_menu.add_command(label="📁 Abrir ubicación del directorio", command=self.abrir_ubicacion_directorio)
         self.context_menu.add_separator()
-        self.context_menu.add_command(label="🔍 Ver episodios ignorados en disco", command=self.ver_episodios_ignorados)
+        self.context_menu.add_command(label="🔍 Ver episodios ignorados / mal nombrados / corruptos", command=self.ver_episodios_ignorados)
         self.tree.bind("<Button-3>", self.mostrar_menu_contextual)
 
         detail_frame = ttk.LabelFrame(self.parent, text="Detalle técnico (Metraje, Títulos ES y Rutas)", padding=10)
@@ -391,6 +391,59 @@ class TabDiagnostico:
         patron_letra = r'(?:\d+x\d+|s\d+e\d+)[a-z](?:[\)\]\s._-]|$)'
         return bool(re.search(patron_parte, stem, re.IGNORECASE) or re.search(patron_letra, stem, re.IGNORECASE))
 
+    def _normalizar_prefijo(self, texto):
+        import unicodedata
+        s = unicodedata.normalize("NFD", str(texto or "").lower())
+        s = "".join(c for c in s if unicodedata.category(c) != "Mn")
+        s = re.sub(r"[\(\[\{].*?[\)\]\}]", " ", s)
+        s = re.sub(r"[^a-z0-9]+", " ", s)
+        return " ".join(s.split())
+
+    def _detectar_mal_nombrados(self, folder_path, candidatos_titulo):
+        if not folder_path or not os.path.isdir(folder_path):
+            return []
+        prefijos_validos = [self._normalizar_prefijo(t) for t in candidatos_titulo if t]
+        prefijos_validos = [p for p in prefijos_validos if len(p) >= 2]
+        if not prefijos_validos:
+            return []
+
+        exts = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".webm", ".flv"}
+        carpetas_ignorar = {"extras", "extra", "special features", "featurettes", "trailers", "behind the scenes", "deleted scenes", "interviews", "scenes", "shorts", "samples", "other", "bonus"}
+        malos = []
+        try:
+            for root, dirs, files in os.walk(folder_path):
+                dirs[:] = [d for d in dirs if d.lower() not in carpetas_ignorar]
+                for f in files:
+                    if os.path.splitext(f)[1].lower() in exts and not self._es_parte_adicional(f):
+                        stem_norm = self._normalizar_prefijo(os.path.splitext(f)[0])
+                        if not any(stem_norm.startswith(p) for p in prefijos_validos):
+                            malos.append(os.path.join(root, f))
+        except Exception:
+            pass
+        return sorted(malos)
+
+    def _detectar_corruptos_serie(self, folder_path):
+        if not folder_path or not os.path.isdir(folder_path):
+            return []
+        exts = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".webm", ".flv"}
+        carpetas_ignorar = {"extras", "extra", "special features", "featurettes", "trailers", "behind the scenes", "deleted scenes", "interviews", "scenes", "shorts", "samples", "other", "bonus"}
+        corruptos = []
+        try:
+            for root, dirs, files in os.walk(folder_path):
+                dirs[:] = [d for d in dirs if d.lower() not in carpetas_ignorar]
+                for f in files:
+                    if os.path.splitext(f)[1].lower() in exts:
+                        full = os.path.join(root, f)
+                        try:
+                            size_bytes = os.path.getsize(full)
+                            if size_bytes < 1048576:  # Menos de 1 MB
+                                corruptos.append(f"{full} ({round(size_bytes / 1024, 1)} KB)")
+                        except Exception:
+                            corruptos.append(f"{full} (Error de lectura)")
+        except Exception:
+            pass
+        return sorted(corruptos)
+
     def _detectar_archivos_ignorados(self, folder_path, emby_sid, jf_sid):
         if not folder_path or not os.path.isdir(folder_path):
             return [], [], "—"
@@ -533,13 +586,42 @@ class TabDiagnostico:
                     (not oficial_j and ep_jf_val is not None and ep_jf_val > 0 and ep_disco_val > ep_jf_val + 3)
                 ))
                 faltan_e_list, faltan_j_list, faltan_fmt = [], [], "—"
-                if tipo_item == "Series" and ep_disco_val:
-                    if (ep_emby_val is not None and ep_disco_val > ep_emby_val) or (ep_jf_val is not None and ep_disco_val > ep_jf_val):
+                mal_nombrados_list = []
+                if tipo_item == "Series":
+                    if ep_disco_val and ((ep_emby_val is not None and ep_disco_val > ep_emby_val) or (ep_jf_val is not None and ep_disco_val > ep_jf_val)):
                         faltan_e_list, faltan_j_list, faltan_fmt = self._detectar_archivos_ignorados(path, e_item.get("Id"), j_item.get("Id"))
+                    titulos_serie = [
+                        os.path.basename(path),
+                        e_item.get("Name", ""),
+                        e_item.get("OriginalTitle", ""),
+                        j_item.get("Name", ""),
+                        j_item.get("OriginalTitle", "")
+                    ]
+                    mal_nombrados_list = self._detectar_mal_nombrados(path, titulos_serie)
+                    if mal_nombrados_list and faltan_fmt == "—":
+                        faltan_fmt = f"Prefijo({len(mal_nombrados_list)}): {os.path.basename(mal_nombrados_list[0])}"
+
+                corruptos_list = []
+                if tipo_item == "Series":
+                    corruptos_list = self._detectar_corruptos_serie(path)
+                else:
+                    try:
+                        if path and os.path.isfile(path):
+                            sz = os.path.getsize(path)
+                            ticks_chk = e_item.get("RunTimeTicks") or j_item.get("RunTimeTicks") or 0
+                            if sz < 1048576 or ticks_chk <= 0:
+                                corruptos_list.append(f"{path} ({round(sz / 1048576, 2)} MB | Ticks: {ticks_chk})")
+                    except Exception:
+                        pass
 
                 exceso_eps = exceso_emby or exceso_jf or bool(faltan_e_list or faltan_j_list)
+                tiene_mal_nombrados = bool(mal_nombrados_list)
+                tiene_corruptos = bool(corruptos_list)
 
-                if sin_identificar or id_distinto or exceso_eps:
+                if tiene_corruptos and faltan_fmt == "—":
+                    faltan_fmt = f"Corrupto({len(corruptos_list)}): {os.path.basename(corruptos_list[0].split(' (')[0])}"
+
+                if sin_identificar or id_distinto or exceso_eps or tiene_mal_nombrados or tiene_corruptos:
                     nombre_real = os.path.splitext(os.path.basename(path))[0]
 
                     ticks = e_item.get("RunTimeTicks") or j_item.get("RunTimeTicks") or 0
@@ -580,7 +662,11 @@ class TabDiagnostico:
                     reparable = False
                     nuevo_nombre = None
 
-                    if exceso_emby and not exceso_jf and j_ids:
+                    if tiene_corruptos and not sin_identificar and not id_distinto:
+                        categoria = "Archivos corruptos / 0 bytes"
+                        razon = f"⚠ {len(corruptos_list)} archivo(s) corrupto(s) o < 1 MB detectado(s)."
+                        sugerencia = "Clic derecho -> Ver episodios ignorados / mal nombrados / corruptos"
+                    elif exceso_emby and not exceso_jf and j_ids:
                         categoria = "Falso positivo en EMBY"
                         lim_e = oficial_e if oficial_e else ep_emby_val
                         razon = f"⚠ Exceso capítulos en Emby: Disco tiene {ep_disco_val} ep. y Emby '{e_name_es}' solo {lim_e}."
@@ -636,6 +722,10 @@ class TabDiagnostico:
                         razon = "Falso positivo en JELLYFIN (Emby acertó)."
                         nuevo_nombre = self._calcular_nuevo_nombre(path, e_name_es, e_year, e_ids)
                         sugerencia = f"Renombrar a: {nuevo_nombre}" if nuevo_nombre else f"Identificar como '{e_name_es}'"
+                    elif not sin_identificar and not id_distinto and not exceso_eps and tiene_mal_nombrados:
+                        categoria = "Episodios mal nombrados"
+                        razon = f"⚠ {len(mal_nombrados_list)} ep. no empiezan por el título de la serie."
+                        sugerencia = "Clic derecho -> Ver episodios ignorados / mal nombrados"
                     else:
                         categoria = "Ambos dudosos / Revisar"
                         razon = f"Metraje disco: {duracion_real}m | Revisar IDs." if duracion_real else "IDs distintos y títulos ambiguos."
@@ -650,7 +740,7 @@ class TabDiagnostico:
                     resultados.append({
                         "categoria": categoria,
                         "tipo": tipo_item, "anio_disco": str(anio_archivo) if anio_archivo else "—",
-                        "exceso_eps": exceso_eps, "faltan_fmt": faltan_fmt, "faltan_e_list": faltan_e_list, "faltan_j_list": faltan_j_list, "ep_disco": str(ep_disco_val) if ep_disco_val is not None else "—",
+                        "exceso_eps": exceso_eps, "mal_nombrados": tiene_mal_nombrados, "mal_nombrados_list": mal_nombrados_list, "corruptos": tiene_corruptos, "corruptos_list": corruptos_list, "faltan_fmt": faltan_fmt, "faltan_e_list": faltan_e_list, "faltan_j_list": faltan_j_list, "ep_disco": str(ep_disco_val) if ep_disco_val is not None else "—",
                         "ep_emby": str(ep_emby_val) if ep_emby_val is not None else "—",
                         "ep_jf": str(ep_jf_val) if ep_jf_val is not None else "—",
                         "ep_plex": str(plex_years.get(path.lower())[1]) if (tipo_item == "Series" and isinstance(plex_years.get(path.lower()), tuple) and plex_years.get(path.lower())[1]) else "—", "anio_emby": str(e_year) if e_year else "—", "anio_jf": str(j_year) if j_year else "—", "anio_plex": str(plex_years.get(path.lower())[0]) if (isinstance(plex_years.get(path.lower()), tuple) and plex_years.get(path.lower())[0]) else "—",
@@ -727,6 +817,14 @@ class TabDiagnostico:
         for c in candidatos:
             actual = os.path.basename(c["ruta"])
             txt.insert(tk.END, f"ACTUAL: {actual}\nNUEVO : {c['nuevo_nombre']}\n" + "-" * 75 + "\n")
+        if mn:
+            txt.insert(tk.END, f"=== NO EMPIEZAN POR EL TÍTULO DE LA SERIE ({len(mn)}) ===\n")
+            for p in mn:
+                txt.insert(tk.END, f" - {p}\n")
+        if cr:
+            txt.insert(tk.END, f"=== ARCHIVOS CORRUPTOS O < 1 MB ({len(cr)}) ===\n")
+            for p in cr:
+                txt.insert(tk.END, f" - {p}\n")
         txt.config(state=tk.DISABLED)
 
         btn_bar = ttk.Frame(win, padding=10)
@@ -853,7 +951,7 @@ class TabDiagnostico:
         for idx, d in enumerate(self.discrepancias):
             coincide = (
                 filtro == "Todos" or
-                (filtro == "Solo Series" and d.get("tipo") == "Series") or (filtro == "Series con exceso de capítulos" and d.get("exceso_eps")) or
+                (filtro == "Solo Series" and d.get("tipo") == "Series") or (filtro == "Series con exceso de capítulos" and d.get("exceso_eps")) or (filtro == "Episodios mal nombrados" and d.get("mal_nombrados")) or (filtro == "Archivos corruptos / 0 bytes" and d.get("corruptos")) or
                 (filtro == "Solo Películas" and d.get("tipo") == "Movie") or
                 d["categoria"] == filtro
             )
@@ -884,8 +982,10 @@ class TabDiagnostico:
         d = self.discrepancias[int(sel[0])]
         fe = d.get("faltan_e_list", [])
         fj = d.get("faltan_j_list", [])
-        if not fe and not fj:
-            messagebox.showinfo("Sin archivos ignorados", "No se detectaron archivos omitidos en esta fila.")
+        mn = d.get("mal_nombrados_list", [])
+        cr = d.get("corruptos_list", [])
+        if not fe and not fj and not mn and not cr:
+            messagebox.showinfo("Sin archivos ignorados", "No se detectaron archivos omitidos ni mal nombrados en esta fila.")
             return
 
         win = tk.Toplevel(self.parent)
@@ -902,6 +1002,14 @@ class TabDiagnostico:
         if fj:
             txt.insert(tk.END, f"=== IGNORADOS POR JELLYFIN ({len(fj)}) ===\n")
             for p in fj:
+                txt.insert(tk.END, f" - {p}\n")
+        if mn:
+            txt.insert(tk.END, f"=== NO EMPIEZAN POR EL TÍTULO DE LA SERIE ({len(mn)}) ===\n")
+            for p in mn:
+                txt.insert(tk.END, f" - {p}\n")
+        if cr:
+            txt.insert(tk.END, f"=== ARCHIVOS CORRUPTOS O < 1 MB ({len(cr)}) ===\n")
+            for p in cr:
                 txt.insert(tk.END, f" - {p}\n")
         txt.config(state=tk.DISABLED)
 
