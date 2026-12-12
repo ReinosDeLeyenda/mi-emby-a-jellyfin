@@ -1,4 +1,4 @@
-import xml.etree.ElementTree as ET
+﻿import xml.etree.ElementTree as ET
 import os
 import re
 import csv
@@ -10,6 +10,7 @@ from tkinter import ttk, messagebox, filedialog, scrolledtext, simpledialog
 import requests
 import settings
 from estimador import EstimadorTiempo
+from detector_netflix import DetectorNetflixMixin
 
 def similitud(a, b):
     a_clean = re.sub(r"[\(\[\{].*?[\)\]\}]|[^a-zA-Z0-9áéíóúñÁÉÍÓÚÑ ]", " ", a.lower())
@@ -23,7 +24,7 @@ def similitud(a, b):
 def limpiar_nombre_windows(nombre):
     return re.sub(r'[<>:"/\\|?*]', "", nombre).strip()
 
-class TabDiagnostico:
+class TabDiagnostico(DetectorNetflixMixin):
     def __init__(self, parent):
         self.parent = parent
         self.discrepancias = []
@@ -48,6 +49,8 @@ class TabDiagnostico:
         ttk.Button(
             top_frame, text="🔑 API Key TMDB", command=self.configurar_tmdb_key
         ).pack(side=tk.LEFT, padx=(10, 0))
+
+        ttk.Button(top_frame, text="🎬 Detectar Netflix (3s)", command=self.iniciar_escaneo_netflix_carpeta).pack(side=tk.LEFT, padx=(6, 0))
 
         self.btn_exportar = ttk.Button(
             top_frame, text="Exportar CSV", command=self.exportar_csv, state=tk.DISABLED
@@ -144,6 +147,7 @@ class TabDiagnostico:
         self.context_menu.add_command(label="📁 Abrir ubicación del directorio", command=self.abrir_ubicacion_directorio)
         self.context_menu.add_separator()
         self.context_menu.add_command(label="🔍 Ver episodios ignorados / mal nombrados / corruptos", command=self.ver_episodios_ignorados)
+        self.context_menu.add_command(label="🎬 Comprobar si es de Netflix (3s)", command=self.comprobar_netflix_seleccion)
         self.tree.bind("<Button-3>", self.mostrar_menu_contextual)
 
         detail_frame = ttk.LabelFrame(self.parent, text="Detalle técnico (Metraje, Títulos ES y Rutas)", padding=10)
