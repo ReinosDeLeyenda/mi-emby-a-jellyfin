@@ -1,3 +1,4 @@
+import xml.etree.ElementTree as ET
 import os
 import re
 import csv
@@ -27,13 +28,16 @@ class TabDiagnostico:
         self.parent = parent
         self.discrepancias = []
         self.tmdb_cache = {}
+        self.usar_emby = bool(settings.EMBY_BASE and settings.EMBY_KEY)
+        self.usar_jf = bool(settings.JELLYFIN_BASE and settings.JELLYFIN_KEY)
+        self.usar_plex = bool(settings.PLEX_BASE and settings.PLEX_TOKEN)
         self._construir_ui()
 
     def _construir_ui(self):
         top_frame = ttk.Frame(self.parent, padding=10)
         top_frame.pack(fill=tk.X)
 
-        tmdb_estado = "TMDB es-ES + Metraje: ACTIVO" if settings.TMDB_API_KEY else "TMDB_API_KEY no conf. (sin metraje)"
+        tmdb_estado = "TMDB es-ES + Metraje: ACTIVO" if settings.TMDB_API_KEY else "Proxy TMDB vía Jellyfin (es-ES) + Año Disco"
         self.lbl_titulo = ttk.Label(
             top_frame,
             text=f"Auditoría Cruzada ({tmdb_estado})",
@@ -75,6 +79,8 @@ class TabDiagnostico:
             textvariable=self.filtro_var,
             values=[
                 "Todos",
+                "Solo Series", "Series con exceso de capítulos",
+                "Solo Películas",
                 "Falso positivo en EMBY",
                 "Falso positivo en JELLYFIN",
                 "Jellyfin sin IDs (sin escanear)",
@@ -92,25 +98,51 @@ class TabDiagnostico:
         table_frame = ttk.Frame(self.parent, padding=10)
         table_frame.pack(fill=tk.BOTH, expand=True)
 
-        columnas = ("tipo", "archivo", "emby", "jellyfin", "razon", "sugerencia")
+        cols_def = [
+            ("tipo", "Tipo", 52),
+            ("anio_disco", "Año Disco", 68),
+        ]
+        if self.usar_emby:
+            cols_def.append(("anio_emby", "Año Emby", 68))
+        if self.usar_jf:
+            cols_def.append(("anio_jf", "Año JF", 62))
+        if self.usar_plex:
+            cols_def.append(("anio_plex", "Año Plex", 65))
+
+        cols_def.append(("ep_disco", "Ep. Disco", 65))
+        if self.usar_emby:
+            cols_def.append(("ep_emby", "Ep. Emby", 65))
+        if self.usar_jf:
+            cols_def.append(("ep_jf", "Ep. JF", 58))
+        if self.usar_plex:
+            cols_def.append(("ep_plex", "Ep. Plex", 62))
+
+        cols_def.extend([
+            ("archivo", "Nombre Real (Disco)", 155),
+            ("emby", "En Emby", 145),
+            ("jellyfin", "En Jellyfin", 145),
+            ("razon", "Diagnóstico", 195),
+            ("sugerencia", "Acción Recomendada (ES)", 205),
+        ])
+
+        columnas = [c[0] for c in cols_def]
         self.tree = ttk.Treeview(table_frame, columns=columnas, show="headings", selectmode="extended")
 
-        for col, txt, w in [
-            ("tipo", "Tipo", 60),
-            ("archivo", "Nombre Real (Disco)", 185),
-            ("emby", "En Emby", 175),
-            ("jellyfin", "En Jellyfin", 175),
-            ("razon", "Diagnóstico (Metraje/Fecha)", 215),
-            ("sugerencia", "Acción Recomendada (ES)", 240),
-        ]:
+        for col, txt, w in cols_def:
             self.tree.heading(col, text=txt)
-            self.tree.column(col, width=w, anchor=tk.CENTER if col == "tipo" else tk.W)
+            self.tree.column(col, width=w, anchor=tk.CENTER if col.startswith(("anio_", "ep_")) or col == "tipo" else tk.W)
 
         scroll_y = ttk.Scrollbar(table_frame, orient=tk.VERTICAL, command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll_y.set)
+        settings.habilitar_orden_treeview(self.tree)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scroll_y.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree.bind("<<TreeviewSelect>>", self.mostrar_detalle)
+
+        self.context_menu = tk.Menu(self.parent, tearoff=0)
+        self.context_menu.add_command(label="📂 Abrir ubicación del archivo", command=self.abrir_ubicacion_archivo)
+        self.context_menu.add_command(label="📁 Abrir ubicación del directorio", command=self.abrir_ubicacion_directorio)
+        self.tree.bind("<Button-3>", self.mostrar_menu_contextual)
 
         detail_frame = ttk.LabelFrame(self.parent, text="Detalle técnico (Metraje, Títulos ES y Rutas)", padding=10)
         detail_frame.pack(fill=tk.X, padx=10, pady=(0, 10))
@@ -156,7 +188,7 @@ class TabDiagnostico:
         except Exception as e:
             messagebox.showwarning("Aviso", f"Aplicada en sesión actual, pero no se pudo escribir en config.py:\n{e}")
 
-        estado = "TMDB es-ES + Metraje: ACTIVO" if nueva else "TMDB_API_KEY no conf. (sin metraje)"
+        estado = "TMDB es-ES + Metraje: ACTIVO" if nueva else "Proxy TMDB vía Jellyfin (es-ES) + Año Disco"
         self.lbl_titulo.config(text=f"Auditoría Cruzada ({estado})")
         messagebox.showinfo("TMDB Actualizado", "Clave de TMDB guardada correctamente. Pulsa 'Analizar' para aplicarla.")
 
@@ -174,11 +206,27 @@ class TabDiagnostico:
         params = {
             "Recursive": "true",
             "IncludeItemTypes": "Movie,Series",
-            "Fields": "Path,ProviderIds,OriginalTitle,RunTimeTicks"
+            "Fields": "Path,ProviderIds,OriginalTitle,RunTimeTicks,ProductionYear,PremiereDate"
         }
         res = requests.get(f"{base_url}/Items", params=params, headers=headers, timeout=40)
         res.raise_for_status()
         return res.json().get("Items", [])
+
+    def _contar_eps_serie(self, base_url, headers, series_id):
+        if not series_id:
+            return 0
+        try:
+            r = requests.get(
+                f"{base_url}/Items",
+                params={"ParentId": series_id, "Recursive": "true", "IncludeItemTypes": "Episode", "Limit": 0},
+                headers=headers,
+                timeout=4
+            )
+            if r.status_code == 200:
+                return r.json().get("TotalRecordCount", 0)
+        except Exception:
+            pass
+        return 0
 
     def _consultar_tmdb_es(self, item_type, tmdb_id):
         if not settings.TMDB_API_KEY or not tmdb_id:
@@ -192,7 +240,7 @@ class TabDiagnostico:
             r = requests.get(
                 f"https://themoviedb.org{endpoint_type}/{tmdb_id}",
                 params={"api_key": settings.TMDB_API_KEY, "language": "es-ES"},
-                timeout=8
+                timeout=4
             )
             if r.status_code == 200:
                 d = r.json()
@@ -205,6 +253,44 @@ class TabDiagnostico:
                 info = {"title_es": titulo_es, "year": anio, "runtime": runtime}
                 self.tmdb_cache[key] = info
                 return info
+        except Exception:
+            pass
+        self.tmdb_cache[key] = None
+        return None
+
+    def _consultar_wikidata_imdb(self, imdb_id):
+        if not imdb_id:
+            return None
+        key = ("wikidata", str(imdb_id))
+        if key in self.tmdb_cache:
+            return self.tmdb_cache[key]
+        try:
+            query = f"""
+            SELECT ?itemLabel ?date ?duration WHERE {{
+              ?item wdt:P345 "{imdb_id}".
+              OPTIONAL {{ ?item wdt:P577 ?date. }}
+              OPTIONAL {{ ?item wdt:P2047 ?duration. }}
+              SERVICE wikibase:label {{ bd:serviceParam wikibase:language "es,en". }}
+            }} LIMIT 1
+            """
+            r = requests.get(
+                "https://wikidata.org",
+                params={"query": query, "format": "json"},
+                headers={"User-Agent": "MediaSuiteMigrator/1.0"},
+                timeout=4
+            )
+            if r.status_code == 200:
+                bindings = r.json().get("results", {}).get("bindings", [])
+                if bindings:
+                    b = bindings[0]
+                    titulo = b.get("itemLabel", {}).get("value", "")
+                    fecha = b.get("date", {}).get("value", "")
+                    anio = int(fecha[:4]) if len(fecha) >= 4 and fecha[:4].isdigit() else None
+                    dur = b.get("duration", {}).get("value")
+                    runtime = int(round(float(dur))) if dur else None
+                    info = {"title_es": titulo, "year": anio, "runtime": runtime}
+                    self.tmdb_cache[key] = info
+                    return info
         except Exception:
             pass
         self.tmdb_cache[key] = None
@@ -242,15 +328,118 @@ class TabDiagnostico:
         if nuevo_nombre == base_name:
             return None
         return nuevo_nombre
+    def _obtener_anios_plex_por_ruta(self):
+        if not self.usar_plex:
+            return {}
+        mapa = {}
+        try:
+            r_sec = requests.get(f"{settings.PLEX_BASE}/library/sections", headers=settings.PLEX_HEADERS, timeout=4)
+            if r_sec.status_code != 200:
+                return {}
+            for sec in ET.fromstring(r_sec.text).findall("Directory"):
+                sec_key = sec.attrib.get("key")
+                if not sec_key:
+                    continue
+                r_all = requests.get(f"{settings.PLEX_BASE}/library/sections/{sec_key}/all", headers=settings.PLEX_HEADERS, timeout=20)
+                if r_all.status_code != 200:
+                    continue
+                root = ET.fromstring(r_all.text)
+                for node in list(root.findall("Video")) + list(root.findall("Directory")):
+                    year = node.attrib.get("year")
+                    leaf = node.attrib.get("leafCount")
+                    if not year and not leaf:
+                        continue
+                    dato = (year, leaf)
+                    for part in node.findall(".//Part"):
+                        p = part.attrib.get("file")
+                        if p:
+                            mapa[p.lower()] = dato
+                    for loc in node.findall("Location"):
+                        p = loc.attrib.get("path")
+                        if p:
+                            mapa[p.lower()] = dato
+        except Exception:
+            pass
+        return mapa
+
+    def _obtener_eps_oficiales_tmdb(self, tmdb_id):
+        if not getattr(settings, "TMDB_API_KEY", None) or not tmdb_id:
+            return None
+        key = ("tv_eps", str(tmdb_id))
+        if key in self.tmdb_cache:
+            return self.tmdb_cache[key]
+        try:
+            r = requests.get(
+                f"https://themoviedb.org{tmdb_id}",
+                params={"api_key": settings.TMDB_API_KEY, "language": "es-ES"},
+                timeout=4
+            )
+            if r.status_code == 200:
+                total = r.json().get("number_of_episodes")
+                self.tmdb_cache[key] = total
+                return total
+        except Exception:
+            pass
+        self.tmdb_cache[key] = None
+        return None
+
+    def _contar_videos_disco(self, folder_path):
+        if not folder_path or not os.path.isdir(folder_path):
+            return None
+        exts = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".webm", ".flv"}
+        total = 0
+        try:
+            for _, _, files in os.walk(folder_path):
+                for f in files:
+                    if os.path.splitext(f)[1].lower() in exts:
+                        total += 1
+            return total
+        except Exception:
+            return None
+
     def _ejecutar_comparacion(self):
         try:
             emby_items = self._get_items(settings.EMBY_BASE, settings.EMBY_HEADERS)
             jf_items = self._get_items(settings.JELLYFIN_BASE, settings.JF_HEADERS)
 
+
+
             jf_by_path = {item.get("Path"): item for item in jf_items if item.get("Path")}
+            plex_years = self._obtener_anios_plex_por_ruta()
             resultados = []
 
-            for e_item in emby_items:
+            from concurrent.futures import ThreadPoolExecutor
+
+            series_pairs = []
+            for e_it in emby_items:
+                if e_it.get("Type") == "Series":
+                    p = e_it.get("Path")
+                    j_it = jf_by_path.get(p) if p else None
+                    if j_it:
+                        series_pairs.append((e_it, j_it))
+
+            ep_emby_map = {}
+            ep_jf_map = {}
+            if series_pairs:
+                self.parent.after(0, lambda: self.status_var.set(f"Contando episodios en paralelo ({len(series_pairs)} series)..."))
+                def _fetch_counts(pair):
+                    e_s, j_s = pair
+                    c_e = self._contar_eps_serie(settings.EMBY_BASE, settings.EMBY_HEADERS, e_s.get("Id"))
+                    c_j = self._contar_eps_serie(settings.JELLYFIN_BASE, settings.JF_HEADERS, j_s.get("Id"))
+                    if getattr(settings, "TMDB_API_KEY", None):
+                        self._obtener_eps_oficiales_tmdb(e_s.get("ProviderIds", {}).get("Tmdb"))
+                        self._obtener_eps_oficiales_tmdb(j_s.get("ProviderIds", {}).get("Tmdb"))
+                    return e_s.get("Id"), c_e, j_s.get("Id"), c_j
+
+                with ThreadPoolExecutor(max_workers=12) as pool:
+                    for eid, ce, jid, cj in pool.map(_fetch_counts, series_pairs):
+                        ep_emby_map[eid] = ce
+                        ep_jf_map[jid] = cj
+
+            total_emby = len(emby_items)
+            for idx_e, e_item in enumerate(emby_items, start=1):
+                if idx_e % 100 == 0 or idx_e == total_emby:
+                    self.parent.after(0, lambda v=idx_e, t=total_emby: self.status_var.set(f"Comparando catálogos: {v}/{t} elementos..."))
                 path = e_item.get("Path")
                 if not path or path not in jf_by_path:
                     continue
@@ -265,20 +454,39 @@ class TabDiagnostico:
                     (e_ids.get("Imdb") and j_ids.get("Imdb") and e_ids.get("Imdb") != j_ids.get("Imdb"))
                 )
 
-                if sin_identificar or id_distinto:
-                    tipo_item = e_item.get("Type")
+                tipo_item = e_item.get("Type")
+                ep_disco_val = self._contar_videos_disco(path) if tipo_item == "Series" else None
+                ep_emby_val = ep_emby_map.get(e_item.get("Id")) if tipo_item == "Series" else None
+                ep_jf_val = ep_jf_map.get(j_item.get("Id")) if tipo_item == "Series" else None
+
+                oficial_e = self._obtener_eps_oficiales_tmdb(e_ids.get("Tmdb")) if (tipo_item == "Series" and ep_disco_val) else None
+                oficial_j = self._obtener_eps_oficiales_tmdb(j_ids.get("Tmdb")) if (tipo_item == "Series" and ep_disco_val) else None
+
+                exceso_emby = bool(tipo_item == "Series" and ep_disco_val and (
+                    (oficial_e and ep_disco_val > oficial_e + 2) or
+                    (not oficial_e and ep_emby_val is not None and ep_emby_val > 0 and ep_disco_val > ep_emby_val + 3)
+                ))
+                exceso_jf = bool(tipo_item == "Series" and ep_disco_val and (
+                    (oficial_j and ep_disco_val > oficial_j + 2) or
+                    (not oficial_j and ep_jf_val is not None and ep_jf_val > 0 and ep_disco_val > ep_jf_val + 3)
+                ))
+                exceso_eps = exceso_emby or exceso_jf
+
+                if sin_identificar or id_distinto or exceso_eps:
                     nombre_real = os.path.splitext(os.path.basename(path))[0]
 
                     ticks = e_item.get("RunTimeTicks") or j_item.get("RunTimeTicks") or 0
                     duracion_real = round(ticks / 600000000) if ticks > 0 else None
 
-                    tmdb_e = self._consultar_tmdb_es(tipo_item, e_ids.get("Tmdb"))
-                    tmdb_j = self._consultar_tmdb_es(tipo_item, j_ids.get("Tmdb"))
+                    tmdb_e = None
+                    tmdb_j = None
 
                     e_name_es = (tmdb_e["title_es"] if tmdb_e and tmdb_e["title_es"] else e_item.get("Name", ""))
                     j_name_es = (tmdb_j["title_es"] if tmdb_j and tmdb_j["title_es"] else j_item.get("Name", ""))
-                    e_year = (tmdb_e["year"] if tmdb_e and tmdb_e["year"] else e_item.get("ProductionYear"))
-                    j_year = (tmdb_j["year"] if tmdb_j and tmdb_j["year"] else j_item.get("ProductionYear"))
+                    e_raw_year = e_item.get("ProductionYear") or (int(e_item["PremiereDate"][:4]) if e_item.get("PremiereDate") else None)
+                    j_raw_year = j_item.get("ProductionYear") or (int(j_item["PremiereDate"][:4]) if j_item.get("PremiereDate") else None)
+                    e_year = (tmdb_e["year"] if tmdb_e and tmdb_e["year"] else e_raw_year)
+                    j_year = (tmdb_j["year"] if tmdb_j and tmdb_j["year"] else j_raw_year)
 
                     diff_min_e = abs(duracion_real - tmdb_e["runtime"]) if (tipo_item == "Movie" and duracion_real and tmdb_e and tmdb_e["runtime"]) else None
                     diff_min_j = abs(duracion_real - tmdb_j["runtime"]) if (tipo_item == "Movie" and duracion_real and tmdb_j and tmdb_j["runtime"]) else None
@@ -294,7 +502,8 @@ class TabDiagnostico:
                     anio_archivo = None
                     try:
                         if os.path.exists(path):
-                            anio_archivo = datetime.fromtimestamp(os.path.getmtime(path)).year
+                            ts = min(os.path.getmtime(path), os.path.getctime(path))
+                            anio_archivo = datetime.fromtimestamp(ts).year
                     except Exception:
                         pass
 
@@ -304,7 +513,24 @@ class TabDiagnostico:
                     reparable = False
                     nuevo_nombre = None
 
-                    if metraje_e_ok and metraje_j_mal:
+                    if exceso_emby and not exceso_jf and j_ids:
+                        categoria = "Falso positivo en EMBY"
+                        lim_e = oficial_e if oficial_e else ep_emby_val
+                        razon = f"⚠ Exceso capítulos en Emby: Disco tiene {ep_disco_val} ep. y Emby '{e_name_es}' solo {lim_e}."
+                        nuevo_nombre = self._calcular_nuevo_nombre(path, j_name_es, j_year, j_ids)
+                        sugerencia = f"Renombrar a: {nuevo_nombre}" if nuevo_nombre else f"Usar ficha JF: '{j_name_es}'"
+                    elif exceso_jf and not exceso_emby and e_ids:
+                        categoria = "Falso positivo en JELLYFIN"
+                        lim_j = oficial_j if oficial_j else ep_jf_val
+                        razon = f"⚠ Exceso capítulos en JF: Disco tiene {ep_disco_val} ep. y JF '{j_name_es}' solo {lim_j}."
+                        nuevo_nombre = self._calcular_nuevo_nombre(path, e_name_es, e_year, e_ids)
+                        sugerencia = f"Renombrar a: {nuevo_nombre}" if nuevo_nombre else f"Usar ficha Emby: '{e_name_es}'"
+                    elif exceso_emby and exceso_jf:
+                        categoria = "Ambos dudosos / Revisar"
+                        lim_ref = oficial_e or oficial_j or max(ep_emby_val or 0, ep_jf_val or 0)
+                        razon = f"⚠ Ambos falsos positivos: Disco tiene {ep_disco_val} ep. pero la ficha solo tiene {lim_ref}."
+                        sugerencia = "Buscar manualmente la serie correcta con más episodios"
+                    elif metraje_e_ok and metraje_j_mal:
                         categoria = "Falso positivo en JELLYFIN"
                         razon = f"✔ Metraje Emby ({tmdb_e['runtime']}m ≈ {duracion_real}m) vs JF ({tmdb_j['runtime']}m)."
                         nuevo_nombre = self._calcular_nuevo_nombre(path, e_name_es, e_year, e_ids)
@@ -350,13 +576,17 @@ class TabDiagnostico:
 
                     info_metraje = (
                         f"Duración real en disco: {duracion_real or '?'} min  |  "
-                        f"TMDB Emby: {tmdb_e['runtime'] if tmdb_e and tmdb_e['runtime'] else '?'} min ('{e_name_es}')  |  "
-                        f"TMDB JF: {tmdb_j['runtime'] if tmdb_j and tmdb_j['runtime'] else '?'} min ('{j_name_es}')"
+                        f"Emby: {tmdb_e['runtime'] if tmdb_e and tmdb_e['runtime'] else '?'} min ('{e_name_es}')  |  "
+                        f"JF: {tmdb_j['runtime'] if tmdb_j and tmdb_j['runtime'] else '?'} min ('{j_name_es}')"
                     )
 
                     resultados.append({
                         "categoria": categoria,
-                        "tipo": tipo_item,
+                        "tipo": tipo_item, "anio_disco": str(anio_archivo) if anio_archivo else "—",
+                        "exceso_eps": exceso_eps, "ep_disco": str(ep_disco_val) if ep_disco_val is not None else "—",
+                        "ep_emby": str(ep_emby_val) if ep_emby_val is not None else "—",
+                        "ep_jf": str(ep_jf_val) if ep_jf_val is not None else "—",
+                        "ep_plex": str(plex_years.get(path.lower())[1]) if (tipo_item == "Series" and isinstance(plex_years.get(path.lower()), tuple) and plex_years.get(path.lower())[1]) else "—", "anio_emby": str(e_year) if e_year else "—", "anio_jf": str(j_year) if j_year else "—", "anio_plex": str(plex_years.get(path.lower())[0]) if (isinstance(plex_years.get(path.lower()), tuple) and plex_years.get(path.lower())[0]) else "—",
                         "archivo": nombre_real,
                         "emby": f"{e_name_es} ({e_year})".replace(" ()", ""),
                         "jellyfin": f"{j_name_es} ({j_year})".replace(" ()", ""),
@@ -554,12 +784,68 @@ class TabDiagnostico:
         self.tree.delete(*self.tree.get_children())
         filtro = self.filtro_var.get()
         for idx, d in enumerate(self.discrepancias):
-            if filtro == "Todos" or d["categoria"] == filtro:
-                self.tree.insert("", tk.END, iid=str(idx), values=(
-                    d["tipo"], d["archivo"], d["emby"], d["jellyfin"], d["razon"], d["sugerencia"]
-                ))
+            coincide = (
+                filtro == "Todos" or
+                (filtro == "Solo Series" and d.get("tipo") == "Series") or (filtro == "Series con exceso de capítulos" and d.get("exceso_eps")) or
+                (filtro == "Solo Películas" and d.get("tipo") == "Movie") or
+                d["categoria"] == filtro
+            )
+            if coincide:
+                vals = [d["tipo"], d.get("anio_disco", "—")]
+                if self.usar_emby:
+                    vals.append(d.get("anio_emby", "—"))
+                if self.usar_jf:
+                    vals.append(d.get("anio_jf", "—"))
+                if self.usar_plex:
+                    vals.append(d.get("anio_plex", "—"))
+                vals.append(d.get("ep_disco", "—"))
+                if self.usar_emby:
+                    vals.append(d.get("ep_emby", "—"))
+                if self.usar_jf:
+                    vals.append(d.get("ep_jf", "—"))
+                if self.usar_plex:
+                    vals.append(d.get("ep_plex", "—"))
+                vals.extend([d["archivo"], d["emby"], d["jellyfin"], d["razon"], d["sugerencia"]])
+                self.tree.insert("", tk.END, iid=str(idx), values=tuple(vals))
         visibles = len(self.tree.get_children())
         self.status_var.set(f"Mostrando {visibles} de {len(self.discrepancias)} discrepancias (Filtro: {filtro}).")
+
+    def mostrar_menu_contextual(self, event):
+        item_id = self.tree.identify_row(event.y)
+        if not item_id:
+            return
+        if item_id not in self.tree.selection():
+            self.tree.selection_set(item_id)
+        self.context_menu.tk_popup(event.x_root, event.y_root)
+
+    def _obtener_ruta_seleccionada(self):
+        sel = self.tree.selection()
+        if not sel:
+            return None
+        return self.discrepancias[int(sel[0])].get("ruta")
+
+    def abrir_ubicacion_archivo(self):
+        ruta = self._obtener_ruta_seleccionada()
+        if not ruta:
+            return
+        ruta_norm = os.path.normpath(ruta)
+        directorio = ruta_norm if os.path.isdir(ruta_norm) else os.path.dirname(ruta_norm)
+        if os.path.exists(directorio):
+            os.startfile(directorio)
+        else:
+            messagebox.showwarning("Ruta no encontrada", f"No se encontró en disco:\n{directorio}")
+
+    def abrir_ubicacion_directorio(self):
+        ruta = self._obtener_ruta_seleccionada()
+        if not ruta:
+            return
+        ruta_norm = os.path.normpath(ruta)
+        directorio = ruta_norm if os.path.isdir(ruta_norm) else os.path.dirname(ruta_norm)
+        if os.path.exists(directorio):
+            import subprocess
+            subprocess.Popen(["explorer", "/select,", directorio])
+        else:
+            messagebox.showwarning("Directorio no encontrado", f"No se encontró el directorio:\n{directorio}")
 
     def mostrar_detalle(self, event):
         seleccion = self.tree.selection()

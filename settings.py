@@ -47,3 +47,26 @@ PLEX_HEADERS = {
 }
 
 TMDB_API_KEY = getattr(config, "TMDB_API_KEY", "")
+
+def _clave_orden(val):
+    s = str(val).strip()
+    if s in ("", "—", "N/A"):
+        return (2, 0, "")
+    if s.isdigit():
+        return (0, int(s), "")
+    return (1, 0, s.lower())
+
+def habilitar_orden_treeview(tree):
+    def ordenar_por(col, reverso):
+        datos = [(tree.set(k, col), k) for k in tree.get_children("")]
+        datos.sort(key=lambda t: _clave_orden(t[0]), reverse=reverso)
+        for index, (_, k) in enumerate(datos):
+            tree.move(k, "", index)
+        for c in tree["columns"]:
+            titulo_limpio = tree.heading(c, "text").replace(" ▲", "").replace(" ▼", "")
+            if c == col:
+                titulo_limpio += " ▼" if reverso else " ▲"
+            tree.heading(c, text=titulo_limpio, command=lambda _c=c: ordenar_por(_c, not reverso if _c == col else False))
+
+    for col in tree["columns"]:
+        tree.heading(col, command=lambda _c=col: ordenar_por(_c, False))
