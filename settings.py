@@ -45,3 +45,5 @@ JF_HEADERS = {
 PLEX_HEADERS = {
     "X-Plex-Token": PLEX_TOKEN,
 }
+
+TMDB_API_KEY = getattr(config, "TMDB_API_KEY", "")

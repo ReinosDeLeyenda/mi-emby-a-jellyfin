@@ -1,6 +1,7 @@
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox, scrolledtext
+import xml.etree.ElementTree as ET
 import requests
 import settings
 
@@ -8,17 +9,15 @@ class TabComparadorLibs:
     def __init__(self, parent):
         self.parent = parent
         self.comparaciones = []
+        self.usar_plex = bool(settings.PLEX_BASE and settings.PLEX_TOKEN)
         self._construir_ui()
 
     def _construir_ui(self):
         header = ttk.Frame(self.parent, padding=(12, 10))
         header.pack(fill=tk.X)
 
-        ttk.Label(
-            header,
-            text="Comparador de Bibliotecas y Proveedores (Emby vs Jellyfin)",
-            font=("Segoe UI", 12, "bold")
-        ).pack(side=tk.LEFT)
+        titulo = "Comparador de Bibliotecas y Proveedores (Emby / Jellyfin" + (" / Plex)" if self.usar_plex else ")")
+        ttk.Label(header, text=titulo, font=("Segoe UI", 12, "bold")).pack(side=tk.LEFT)
 
         self.btn_clonar = ttk.Button(
             header, text="⚡ Igualar Proveedores (Emby -> JF)", command=self.iniciar_sincronizacion, state=tk.DISABLED
@@ -52,20 +51,28 @@ class TabComparadorLibs:
         table_frame = ttk.Frame(self.parent, padding=(10, 0, 10, 8))
         table_frame.pack(fill=tk.BOTH, expand=True)
 
-        cols = ("biblioteca", "tipo", "emby_prov", "jf_prov", "estado")
-        self.tree = ttk.Treeview(table_frame, columns=cols, show="headings", selectmode="extended")
+        cols_base = [
+            ("biblioteca", "Biblioteca", 155, tk.W),
+            ("tipo_emby", "Tipo Emby", 85, tk.CENTER),
+            ("emby_prov", "Proveedores Emby", 210, tk.W),
+            ("tipo_jf", "Tipo JF", 85, tk.CENTER),
+            ("jf_prov", "Proveedores Jellyfin", 210, tk.W),
+        ]
+        if self.usar_plex:
+            cols_base.extend([
+                ("tipo_plex", "Tipo Plex", 85, tk.CENTER),
+                ("plex_prov", "Agente Plex", 140, tk.W),
+            ])
+        cols_base.append(("estado", "Diagnóstico", 190, tk.W))
+
+        self.columnas_activas = [c[0] for c in cols_base]
+        self.tree = ttk.Treeview(table_frame, columns=self.columnas_activas, show="headings", selectmode="extended")
 
         self.tree.tag_configure("igual", background="#d4edda", foreground="#155724")
         self.tree.tag_configure("distinta", background="#fff3cd", foreground="#856404")
         self.tree.tag_configure("falta", background="#f8d7da", foreground="#721c24")
 
-        for col, txt, w, anc in [
-            ("biblioteca", "Biblioteca", 170, tk.W),
-            ("tipo", "Tipo", 85, tk.CENTER),
-            ("emby_prov", "Proveedores en Emby (Orden)", 255, tk.W),
-            ("jf_prov", "Proveedores en Jellyfin (Orden)", 255, tk.W),
-            ("estado", "Diagnóstico", 215, tk.W),
-        ]:
+        for col, txt, w, anc in cols_base:
             self.tree.heading(col, text=txt)
             self.tree.column(col, width=w, anchor=anc)
 
@@ -81,14 +88,14 @@ class TabComparadorLibs:
         self.txt_detalle = scrolledtext.ScrolledText(detail_frame, height=6, state=tk.DISABLED, font=("Consolas", 9), bg="#f4f4f4")
         self.txt_detalle.pack(fill=tk.X)
 
-        self.status_var = tk.StringVar(value="Pulsa 'Analizar Bibliotecas' para comparar los scrapers.")
+        self.status_var = tk.StringVar(value="Pulsa 'Analizar Bibliotecas' para comparar los servidores configurados.")
         ttk.Label(self.parent, textvariable=self.status_var, relief=tk.SUNKEN, anchor=tk.W, padding=(10, 4)).pack(fill=tk.X)
 
     def iniciar_analisis(self):
         self.btn_cargar.config(state=tk.DISABLED)
         self.btn_clonar.config(state=tk.DISABLED)
         self.tree.delete(*self.tree.get_children())
-        self.status_var.set("Leyendo configuración de bibliotecas en Emby y Jellyfin...")
+        self.status_var.set("Leyendo configuración de bibliotecas en los servidores...")
         threading.Thread(target=self._ejecutar_analisis, daemon=True).start()
     def _extraer_mapa_fetchers(self, lib_options):
         mapa = {}
@@ -117,6 +124,30 @@ class TabComparadorLibs:
                     return False
         return True
 
+    def _obtener_bibliotecas_plex(self):
+        if not self.usar_plex:
+            return {}, {}
+        by_name = {}
+        by_path = {}
+        try:
+            r = requests.get(f"{settings.PLEX_BASE}/library/sections", headers=settings.PLEX_HEADERS, timeout=10)
+            if r.status_code == 200:
+                root_xml = ET.fromstring(r.text)
+                for d in root_xml.findall("Directory"):
+                    info = {
+                        "name": d.attrib.get("title", ""),
+                        "type": d.attrib.get("type", "N/A"),
+                        "agent": d.attrib.get("agent", "N/A").replace("tv.plex.agents.", ""),
+                        "lang": d.attrib.get("language", "auto")
+                    }
+                    by_name[info["name"].lower()] = info
+                    for loc in d.findall("Location"):
+                        p = loc.attrib.get("path", "").lower()
+                        if p:
+                            by_path[p] = info
+        except Exception:
+            pass
+        return by_name, by_path
     def _ejecutar_analisis(self):
         try:
             r_e = requests.get(f"{settings.EMBY_BASE}/Library/VirtualFolders", headers=settings.EMBY_HEADERS, timeout=15)
@@ -127,6 +158,8 @@ class TabComparadorLibs:
             r_j.raise_for_status()
             jf_libs = r_j.json()
 
+            plex_by_name, plex_by_path = self._obtener_bibliotecas_plex()
+
             jf_by_name = {lib["Name"].lower(): lib for lib in jf_libs}
             jf_by_path = {loc.lower(): lib for lib in jf_libs for loc in lib.get("Locations", [])}
 
@@ -134,37 +167,52 @@ class TabComparadorLibs:
             for e_lib in emby_libs:
                 if e_lib.get("CollectionType", "").lower() in ("playlists", "boxsets"):
                     continue
+
                 nombre = e_lib.get("Name", "Sin nombre")
                 e_locs = [l.lower() for l in e_lib.get("Locations", [])]
+                e_tipo = e_lib.get("CollectionType") or "mixed"
+
                 j_lib = jf_by_name.get(nombre.lower()) or next((jf_by_path[l] for l in e_locs if l in jf_by_path), None)
+                p_lib = plex_by_name.get(nombre.lower()) or next((plex_by_path[l] for l in e_locs if l in plex_by_path), None)
 
                 e_opts = e_lib.get("LibraryOptions", {})
                 e_mapa, e_res, e_det = self._extraer_mapa_fetchers(e_opts)
                 e_lang = e_opts.get("PreferredMetadataLanguage") or "auto"
 
+                p_tipo = p_lib["type"] if p_lib else "—"
+                p_res = f"{p_lib['agent']} ({p_lib['lang']})" if p_lib else "No en Plex"
+                detalle_plex = f"\n\nPLEX ({p_lib['name']} | Tipo: {p_tipo} | Idioma: {p_lib['lang']}):\n  - Agente: {p_lib['agent']}" if (self.usar_plex and p_lib) else ""
+
                 if not j_lib:
                     resultados.append({
                         "tag": "falta",
                         "nombre": nombre,
-                        "tipo": e_lib.get("CollectionType", "mixto"),
+                        "tipo_emby": e_tipo,
                         "emby_res": e_res,
+                        "tipo_jf": "—",
                         "jf_res": "— No existe en Jellyfin —",
-                        "estado": "✖ Falta biblioteca en JF",
-                        "detalle": f"EMBY ({nombre} | Idioma: {e_lang}):\n{e_det}\n\nJELLYFIN:\n  No encontrada.",
+                        "tipo_plex": p_tipo,
+                        "plex_res": p_res,
+                        "estado": "✖ Falta en Jellyfin",
+                        "detalle": f"EMBY ({nombre} | Tipo: {e_tipo} | Idioma: {e_lang}):\n{e_det}\n\nJELLYFIN:\n  No encontrada.{detalle_plex}",
                         "e_lib": e_lib,
                         "j_lib": None
                     })
                     continue
 
+                j_tipo = j_lib.get("CollectionType") or "mixed"
                 j_opts = j_lib.get("LibraryOptions", {})
                 j_mapa, j_res, j_det = self._extraer_mapa_fetchers(j_opts)
                 j_lang = j_opts.get("PreferredMetadataLanguage") or "auto"
 
                 equivalentes = self._son_equivalentes(e_mapa, j_mapa)
 
-                if equivalentes and e_lang == j_lang:
+                if equivalentes and e_lang == j_lang and e_tipo == j_tipo:
                     tag = "igual"
-                    estado = "✔ Igual (Misma prioridad)"
+                    estado = "✔ Igual (Tipo y scrapers)"
+                elif e_tipo != j_tipo:
+                    tag = "distinta"
+                    estado = f"⚠ Tipo distinto ({e_tipo} vs {j_tipo})"
                 elif equivalentes and e_lang != j_lang:
                     tag = "distinta"
                     estado = f"⚠ Idioma distinto ({e_lang} vs {j_lang})"
@@ -178,13 +226,16 @@ class TabComparadorLibs:
                 resultados.append({
                     "tag": tag,
                     "nombre": nombre if nombre == j_lib["Name"] else f"{nombre} / {j_lib['Name']}",
-                    "tipo": j_lib.get("CollectionType", "mixto"),
+                    "tipo_emby": e_tipo,
                     "emby_res": e_res,
+                    "tipo_jf": j_tipo,
                     "jf_res": j_res,
+                    "tipo_plex": p_tipo,
+                    "plex_res": p_res,
                     "estado": estado,
                     "detalle": (
-                        f"EMBY ({e_lib['Name']} | Idioma: {e_lang}):\n{e_det}\n\n"
-                        f"JELLYFIN ({j_lib['Name']} | Idioma: {j_lang}):\n{j_det}"
+                        f"EMBY ({e_lib['Name']} | Tipo: {e_tipo} | Idioma: {e_lang}):\n{e_det}\n\n"
+                        f"JELLYFIN ({j_lib['Name']} | Tipo: {j_tipo} | Idioma: {j_lang}):\n{j_det}{detalle_plex}"
                     ),
                     "e_lib": e_lib,
                     "j_lib": j_lib
@@ -216,9 +267,13 @@ class TabComparadorLibs:
                 continue
             if filtro == "Faltan en JF" and c["tag"] != "falta":
                 continue
-            self.tree.insert("", tk.END, iid=str(idx), values=(
-                c["nombre"], c["tipo"], c["emby_res"], c["jf_res"], c["estado"]
-            ), tags=(c["tag"],))
+
+            vals = [c["nombre"], c["tipo_emby"], c["emby_res"], c["tipo_jf"], c["jf_res"]]
+            if self.usar_plex:
+                vals.extend([c["tipo_plex"], c["plex_res"]])
+            vals.append(c["estado"])
+
+            self.tree.insert("", tk.END, iid=str(idx), values=tuple(vals), tags=(c["tag"],))
 
         self.status_var.set(f"Total: {len(self.comparaciones)} | ✔ Iguales: {iguales} | ⚠ Diferentes: {distintas} | ✖ Faltan: {faltan}")
 
