@@ -142,6 +142,8 @@ class TabDiagnostico:
         self.context_menu = tk.Menu(self.parent, tearoff=0)
         self.context_menu.add_command(label="📂 Abrir ubicación del archivo", command=self.abrir_ubicacion_archivo)
         self.context_menu.add_command(label="📁 Abrir ubicación del directorio", command=self.abrir_ubicacion_directorio)
+        self.context_menu.add_separator()
+        self.context_menu.add_command(label="🔍 Ver episodios ignorados en disco", command=self.ver_episodios_ignorados)
         self.tree.bind("<Button-3>", self.mostrar_menu_contextual)
 
         detail_frame = ttk.LabelFrame(self.parent, text="Detalle técnico (Metraje, Títulos ES y Rutas)", padding=10)
@@ -383,15 +385,75 @@ class TabDiagnostico:
         self.tmdb_cache[key] = None
         return None
 
+    def _es_parte_adicional(self, filename):
+        stem = os.path.splitext(filename)[0]
+        patron_parte = r'(?:[\(\[\s._-])(?:(?:part|parte|pt|cd|disc|disco|dvd)[\s._-]*([2-9]|\d{2,})|([2-9]|\d{2,})\s*(?:of|de)\s*\d+)(?:[\)\]\s._-]|$)'
+        patron_letra = r'(?:\d+x\d+|s\d+e\d+)[a-z](?:[\)\]\s._-]|$)'
+        return bool(re.search(patron_parte, stem, re.IGNORECASE) or re.search(patron_letra, stem, re.IGNORECASE))
+
+    def _detectar_archivos_ignorados(self, folder_path, emby_sid, jf_sid):
+        if not folder_path or not os.path.isdir(folder_path):
+            return [], [], "—"
+        exts = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".webm", ".flv"}
+        disco = {}
+        carpetas_ignorar = {"extras", "extra", "special features", "featurettes", "trailers", "behind the scenes", "deleted scenes", "interviews", "scenes", "shorts", "samples", "other", "bonus"}
+        try:
+            for root, dirs, files in os.walk(folder_path):
+                dirs[:] = [d for d in dirs if d.lower() not in carpetas_ignorar]
+                for f in files:
+                    if os.path.splitext(f)[1].lower() in exts and not self._es_parte_adicional(f):
+                        full = os.path.join(root, f)
+                        disco[full.lower()] = full
+        except Exception:
+            return [], [], "—"
+
+        if not disco:
+            return [], [], "—"
+
+        def _get_rutas_srv(base_url, headers, sid):
+            if not sid:
+                return set()
+            try:
+                r = requests.get(
+                    f"{base_url}/Items",
+                    params={"ParentId": sid, "Recursive": "true", "IncludeItemTypes": "Episode", "Fields": "Path"},
+                    headers=headers,
+                    timeout=8
+                )
+                if r.status_code == 200:
+                    return {it["Path"].lower() for it in r.json().get("Items", []) if it.get("Path")}
+            except Exception:
+                pass
+            return set()
+
+        rutas_e = _get_rutas_srv(settings.EMBY_BASE, settings.EMBY_HEADERS, emby_sid)
+        rutas_j = _get_rutas_srv(settings.JELLYFIN_BASE, settings.JF_HEADERS, jf_sid)
+
+        faltan_e = sorted(disco[p] for p in (set(disco.keys()) - rutas_e)) if rutas_e else []
+        faltan_j = sorted(disco[p] for p in (set(disco.keys()) - rutas_j)) if rutas_j else []
+
+        etiquetas = []
+        if faltan_e:
+            ej_e = os.path.basename(faltan_e[0])
+            etiquetas.append(f"Emby({len(faltan_e)}): {ej_e}")
+        if faltan_j:
+            ej_j = os.path.basename(faltan_j[0])
+            etiquetas.append(f"JF({len(faltan_j)}): {ej_j}")
+
+        resumen = " | ".join(etiquetas) if etiquetas else "—"
+        return faltan_e, faltan_j, resumen
+
     def _contar_videos_disco(self, folder_path):
         if not folder_path or not os.path.isdir(folder_path):
             return None
         exts = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".webm", ".flv"}
+        carpetas_ignorar = {"extras", "extra", "special features", "featurettes", "trailers", "behind the scenes", "deleted scenes", "interviews", "scenes", "shorts", "samples", "other", "bonus"}
         total = 0
         try:
-            for _, _, files in os.walk(folder_path):
+            for _, dirs, files in os.walk(folder_path):
+                dirs[:] = [d for d in dirs if d.lower() not in carpetas_ignorar]
                 for f in files:
-                    if os.path.splitext(f)[1].lower() in exts:
+                    if os.path.splitext(f)[1].lower() in exts and not self._es_parte_adicional(f):
                         total += 1
             return total
         except Exception:
@@ -470,7 +532,12 @@ class TabDiagnostico:
                     (oficial_j and ep_disco_val > oficial_j + 2) or
                     (not oficial_j and ep_jf_val is not None and ep_jf_val > 0 and ep_disco_val > ep_jf_val + 3)
                 ))
-                exceso_eps = exceso_emby or exceso_jf
+                faltan_e_list, faltan_j_list, faltan_fmt = [], [], "—"
+                if tipo_item == "Series" and ep_disco_val:
+                    if (ep_emby_val is not None and ep_disco_val > ep_emby_val) or (ep_jf_val is not None and ep_disco_val > ep_jf_val):
+                        faltan_e_list, faltan_j_list, faltan_fmt = self._detectar_archivos_ignorados(path, e_item.get("Id"), j_item.get("Id"))
+
+                exceso_eps = exceso_emby or exceso_jf or bool(faltan_e_list or faltan_j_list)
 
                 if sin_identificar or id_distinto or exceso_eps:
                     nombre_real = os.path.splitext(os.path.basename(path))[0]
@@ -583,7 +650,7 @@ class TabDiagnostico:
                     resultados.append({
                         "categoria": categoria,
                         "tipo": tipo_item, "anio_disco": str(anio_archivo) if anio_archivo else "—",
-                        "exceso_eps": exceso_eps, "ep_disco": str(ep_disco_val) if ep_disco_val is not None else "—",
+                        "exceso_eps": exceso_eps, "faltan_fmt": faltan_fmt, "faltan_e_list": faltan_e_list, "faltan_j_list": faltan_j_list, "ep_disco": str(ep_disco_val) if ep_disco_val is not None else "—",
                         "ep_emby": str(ep_emby_val) if ep_emby_val is not None else "—",
                         "ep_jf": str(ep_jf_val) if ep_jf_val is not None else "—",
                         "ep_plex": str(plex_years.get(path.lower())[1]) if (tipo_item == "Series" and isinstance(plex_years.get(path.lower()), tuple) and plex_years.get(path.lower())[1]) else "—", "anio_emby": str(e_year) if e_year else "—", "anio_jf": str(j_year) if j_year else "—", "anio_plex": str(plex_years.get(path.lower())[0]) if (isinstance(plex_years.get(path.lower()), tuple) and plex_years.get(path.lower())[0]) else "—",
@@ -805,10 +872,38 @@ class TabDiagnostico:
                     vals.append(d.get("ep_jf", "—"))
                 if self.usar_plex:
                     vals.append(d.get("ep_plex", "—"))
-                vals.extend([d["archivo"], d["emby"], d["jellyfin"], d["razon"], d["sugerencia"]])
+                vals.extend([d["archivo"], d.get("faltan_fmt", "—"), d["emby"], d["jellyfin"], d["razon"], d["sugerencia"]])
                 self.tree.insert("", tk.END, iid=str(idx), values=tuple(vals))
         visibles = len(self.tree.get_children())
         self.status_var.set(f"Mostrando {visibles} de {len(self.discrepancias)} discrepancias (Filtro: {filtro}).")
+
+    def ver_episodios_ignorados(self):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        d = self.discrepancias[int(sel[0])]
+        fe = d.get("faltan_e_list", [])
+        fj = d.get("faltan_j_list", [])
+        if not fe and not fj:
+            messagebox.showinfo("Sin archivos ignorados", "No se detectaron archivos omitidos en esta fila.")
+            return
+
+        win = tk.Toplevel(self.parent)
+        win.title(f"Archivos ignorados - {d['archivo']}")
+        win.geometry("820x460")
+        txt = scrolledtext.ScrolledText(win, font=("Consolas", 9))
+        txt.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        if fe:
+            txt.insert(tk.END, f"=== IGNORADOS POR EMBY ({len(fe)}) ===\n")
+            for p in fe:
+                txt.insert(tk.END, f" - {p}\n")
+            txt.insert(tk.END, "\n")
+        if fj:
+            txt.insert(tk.END, f"=== IGNORADOS POR JELLYFIN ({len(fj)}) ===\n")
+            for p in fj:
+                txt.insert(tk.END, f" - {p}\n")
+        txt.config(state=tk.DISABLED)
 
     def mostrar_menu_contextual(self, event):
         item_id = self.tree.identify_row(event.y)
