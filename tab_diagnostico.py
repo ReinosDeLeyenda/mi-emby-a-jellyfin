@@ -749,7 +749,7 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin, OpcionesAPIsMixi
                         nuevo_nombre = None
                         reparable = False
                     elif es_anim and e_es_anim is False and j_es_anim is True:
-                        if desproporcion_j or sim_jf < 0.55 or (diff_min_j is not None and diff_min_j > 15):
+                        if desproporcion_j or jf_imposible or sim_jf < 0.55 or (diff_min_j is not None and diff_min_j > 15):
                             categoria = "Ambos dudosos / Revisar"
                             razon = f"⚠ [Disco Animación: {info_anim}] JF puso '{j_name_es}' (título/metraje no cuadra con disco); Emby puso imagen real."
                             sugerencia = "No usar ficha JF (título/duración distintos). Identificar manualmente."
@@ -760,7 +760,7 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin, OpcionesAPIsMixi
                             nuevo_nombre = self._calcular_nuevo_nombre(path, j_name_es, j_year, j_ids)
                             sugerencia = f"Renombrar a: {nuevo_nombre}" if nuevo_nombre else f"Usar ficha JF: '{j_name_es}'"
                     elif es_anim and j_es_anim is False and e_es_anim is True:
-                        if desproporcion_e or sim_emby < 0.55 or (diff_min_e is not None and diff_min_e > 15):
+                        if desproporcion_e or emby_imposible or sim_emby < 0.55 or (diff_min_e is not None and diff_min_e > 15):
                             categoria = "Ambos dudosos / Revisar"
                             razon = f"⚠ [Disco Animación: {info_anim}] Emby puso '{e_name_es}' (título/metraje no cuadra con disco); JF puso imagen real."
                             sugerencia = "No usar ficha Emby (título/duración distintos). Identificar manualmente."
