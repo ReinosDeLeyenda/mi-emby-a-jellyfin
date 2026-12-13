@@ -12,6 +12,7 @@ import settings
 from estimador import EstimadorTiempo
 from detector_netflix import DetectorNetflixMixin
 from tooltip_detalle import TooltipDetalleMixin
+from opciones_apis import OpcionesAPIsMixin
 from detector_netflix import DetectorNetflixMixin
 
 def similitud(a, b):
@@ -26,7 +27,7 @@ def similitud(a, b):
 def limpiar_nombre_windows(nombre):
     return re.sub(r'[<>:"/\\|?*]', "", nombre).strip()
 
-class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
+class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin, OpcionesAPIsMixin):
     def __init__(self, parent):
         self.parent = parent
         self.discrepancias = []
@@ -34,6 +35,7 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
         self.usar_emby = bool(settings.EMBY_BASE and settings.EMBY_KEY)
         self.usar_jf = bool(settings.JELLYFIN_BASE and settings.JELLYFIN_KEY)
         self.usar_plex = bool(settings.PLEX_BASE and settings.PLEX_TOKEN)
+        self._cargar_claves_extra()
         self._construir_ui()
 
     def _construir_ui(self):
@@ -41,11 +43,11 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
         main_body = ttk.Frame(self.parent)
         main_body.pack(fill=tk.BOTH, expand=True)
 
+        right_bar = ttk.LabelFrame(main_body, text="Acciones", padding=8)
+        right_bar.pack(side=tk.LEFT, fill=tk.Y, padx=(8, 0), pady=8)
+
         left_area = ttk.Frame(main_body)
         left_area.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-
-        right_bar = ttk.LabelFrame(main_body, text="Acciones", padding=8)
-        right_bar.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 8), pady=8)
 
         # Botones apilados en vertical
         self.btn_analizar = ttk.Button(
@@ -54,7 +56,7 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
         self.btn_analizar.pack(fill=tk.X, pady=(0, 6))
 
         ttk.Button(
-            right_bar, text="🔑 API Key TMDB", command=self.configurar_tmdb_key, width=24
+            right_bar, text="⚙ Opciones (APIs)", command=self.abrir_ventana_opciones, width=24
         ).pack(fill=tk.X, pady=(0, 6))
 
         ttk.Button(
@@ -169,7 +171,7 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
         detail_frame = ttk.LabelFrame(self.parent, text="Detalle técnico (Metraje, Títulos ES y Rutas)", padding=8)
         detail_frame.pack(fill=tk.X, padx=10, pady=(0, 8))
 
-        self.txt_detalle = tk.Text(detail_frame, height=7, wrap=tk.WORD, state=tk.DISABLED, bg="#f4f4f4", font=("Consolas", 9))
+        self.txt_detalle = tk.Text(detail_frame, height=8, wrap=tk.WORD, state=tk.DISABLED, bg="#f4f4f4", font=("Consolas", 9))
         self.txt_detalle.pack(fill=tk.X)
         self.tree.bind("<Motion>", self._on_tree_motion)
         self.tree.bind("<Leave>", self._ocultar_tooltip)
@@ -228,7 +230,7 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
         params = {
             "Recursive": "true",
             "IncludeItemTypes": "Movie,Series",
-            "Fields": "Path,ProviderIds,OriginalTitle,RunTimeTicks,ProductionYear,PremiereDate"
+            "Fields": "Path,ProviderIds,OriginalTitle,RunTimeTicks,ProductionYear,PremiereDate,Genres"
         }
         res = requests.get(f"{base_url}/Items", params=params, headers=headers, timeout=40)
         res.raise_for_status()
@@ -251,6 +253,7 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
         return 0
 
     def _consultar_tmdb_es(self, item_type, tmdb_id):
+        self._cargar_cache_disco()
         if not settings.TMDB_API_KEY or not tmdb_id:
             return None
         endpoint_type = "movie" if item_type == "Movie" else "tv"
@@ -274,6 +277,7 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
                     runtime = d["episode_run_time"][0]
                 info = {"title_es": titulo_es, "year": anio, "runtime": runtime}
                 self.tmdb_cache[key] = info
+                self._guardar_cache_disco()
                 return info
         except Exception:
             pass
@@ -312,7 +316,8 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
                     runtime = int(round(float(dur))) if dur else None
                     info = {"title_es": titulo, "year": anio, "runtime": runtime}
                     self.tmdb_cache[key] = info
-                    return info
+                self._guardar_cache_disco()
+                return info
         except Exception:
             pass
         self.tmdb_cache[key] = None
@@ -324,6 +329,12 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
         base_name = os.path.basename(path)
         is_dir = os.path.isdir(path)
         stem, ext = (base_name, "") if is_dir else os.path.splitext(base_name)
+
+        # Si está en una carpeta de Euskera, conservar el título original limpio del archivo/carpeta
+        if "euskera" in path.lower():
+            stem_sin_extras = re.sub(r"[\(\[\{].*?[\)\]\}]", "", stem).strip()
+            if stem_sin_extras:
+                titulo_ref = stem_sin_extras
 
         if re.search(r"\[(tmdb|tvdb|imdb)id-[^\]]+\]", stem, re.IGNORECASE):
             return None
@@ -516,6 +527,29 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
         resumen = " | ".join(etiquetas) if etiquetas else "—"
         return faltan_e, faltan_j, resumen
 
+    def _obtener_anio_real_disco(self, path):
+        if not path or not os.path.exists(path):
+            return None
+        try:
+            if os.path.isfile(path):
+                ts = min(os.path.getmtime(path), os.path.getctime(path))
+                return datetime.fromtimestamp(ts).year
+            exts = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".webm", ".flv"}
+            min_ts = None
+            for root, _, files in os.walk(path):
+                for f in files:
+                    if os.path.splitext(f)[1].lower() in exts:
+                        full = os.path.join(root, f)
+                        ts = min(os.path.getmtime(full), os.path.getctime(full))
+                        if min_ts is None or ts < min_ts:
+                            min_ts = ts
+            if min_ts is not None:
+                return datetime.fromtimestamp(min_ts).year
+            ts = min(os.path.getmtime(path), os.path.getctime(path))
+            return datetime.fromtimestamp(ts).year
+        except Exception:
+            return None
+
     def _contar_videos_disco(self, folder_path):
         if not folder_path or not os.path.isdir(folder_path):
             return None
@@ -561,9 +595,12 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
                     e_s, j_s = pair
                     c_e = self._contar_eps_serie(settings.EMBY_BASE, settings.EMBY_HEADERS, e_s.get("Id"))
                     c_j = self._contar_eps_serie(settings.JELLYFIN_BASE, settings.JF_HEADERS, j_s.get("Id"))
-                    if getattr(settings, "TMDB_API_KEY", None):
-                        self._obtener_eps_oficiales_tmdb(e_s.get("ProviderIds", {}).get("Tmdb"))
-                        self._obtener_eps_oficiales_tmdb(j_s.get("ProviderIds", {}).get("Tmdb"))
+                    e_pids = e_s.get("ProviderIds", {})
+                    j_pids = j_s.get("ProviderIds", {})
+                    ids_difieren = (e_pids.get("Tmdb") != j_pids.get("Tmdb")) or (e_pids.get("Tvdb") != j_pids.get("Tvdb"))
+                    if getattr(settings, "TMDB_API_KEY", None) and (c_e != c_j or ids_difieren):
+                        self._obtener_eps_oficiales_tmdb(e_pids.get("Tmdb"))
+                        self._obtener_eps_oficiales_tmdb(j_pids.get("Tmdb"))
                     return e_s.get("Id"), c_e, j_s.get("Id"), c_j
 
                 with ThreadPoolExecutor(max_workers=12) as pool:
@@ -603,6 +640,8 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
                 oficial_e = self._obtener_eps_oficiales_tmdb(e_ids.get("Tmdb")) if (tipo_item == "Series" and ep_disco_val) else None
                 oficial_j = self._obtener_eps_oficiales_tmdb(j_ids.get("Tmdb")) if (tipo_item == "Series" and ep_disco_val) else None
 
+                desproporcion_e = bool(tipo_item == "Series" and ep_disco_val and oficial_e and oficial_e > (ep_disco_val * 3) + 6)
+                desproporcion_j = bool(tipo_item == "Series" and ep_disco_val and oficial_j and oficial_j > (ep_disco_val * 3) + 6)
                 exceso_emby = bool(tipo_item == "Series" and ep_disco_val and (
                     (oficial_e and ep_disco_val > oficial_e + 2) or
                     (not oficial_e and ep_emby_val is not None and ep_emby_val > 0 and ep_disco_val > ep_emby_val + 3)
@@ -652,9 +691,19 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
 
                     ticks = e_item.get("RunTimeTicks") or j_item.get("RunTimeTicks") or 0
                     duracion_real = round(ticks / 600000000) if ticks > 0 else None
-
-                    tmdb_e = None
-                    tmdb_j = None
+                    necesita_api_externa = sin_identificar or id_distinto
+                    tmdb_e = (
+                        self._consultar_tmdb_es(tipo_item, e_ids.get("Tmdb"))
+                        or self._consultar_omdb_imdb(e_ids.get("Imdb") or e_ids.get("IMDB"))
+                        or self._consultar_trakt(tipo_item, e_ids)
+                        or self._consultar_simkl(tipo_item, e_ids)
+                    ) if (necesita_api_externa and e_ids) else None
+                    tmdb_j = (
+                        self._consultar_tmdb_es(tipo_item, j_ids.get("Tmdb"))
+                        or self._consultar_omdb_imdb(j_ids.get("Imdb") or j_ids.get("IMDB"))
+                        or self._consultar_trakt(tipo_item, j_ids)
+                        or self._consultar_simkl(tipo_item, j_ids)
+                    ) if (necesita_api_externa and j_ids) else None
 
                     e_name_es = (tmdb_e["title_es"] if tmdb_e and tmdb_e["title_es"] else e_item.get("Name", ""))
                     j_name_es = (tmdb_j["title_es"] if tmdb_j and tmdb_j["title_es"] else j_item.get("Name", ""))
@@ -674,13 +723,7 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
                     sim_emby = max(similitud(nombre_real, e_name_es), similitud(nombre_real, e_item.get("Name", "")), similitud(nombre_real, e_item.get("OriginalTitle", "")))
                     sim_jf = max(similitud(nombre_real, j_name_es), similitud(nombre_real, j_item.get("Name", "")), similitud(nombre_real, j_item.get("OriginalTitle", "")))
 
-                    anio_archivo = None
-                    try:
-                        if os.path.exists(path):
-                            ts = min(os.path.getmtime(path), os.path.getctime(path))
-                            anio_archivo = datetime.fromtimestamp(ts).year
-                    except Exception:
-                        pass
+                    anio_archivo = self._obtener_anio_real_disco(path)
 
                     jf_imposible = bool(anio_archivo and j_year and int(j_year) > anio_archivo + 1)
                     emby_imposible = bool(anio_archivo and e_year and int(e_year) > anio_archivo + 1)
@@ -688,7 +731,53 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
                     reparable = False
                     nuevo_nombre = None
 
-                    if tiene_corruptos and not sin_identificar and not id_distinto:
+                    es_anim, info_anim = self._es_ruta_animacion(path)
+                    etiqueta_vol = self._obtener_etiqueta_unidad(path)
+
+                    e_es_anim = self._es_ficha_animacion(e_item, tipo_item, e_ids, getattr(settings, "TMDB_API_KEY", None) if necesita_api_externa else None) if es_anim else None
+                    j_es_anim = self._es_ficha_animacion(j_item, tipo_item, j_ids, getattr(settings, "TMDB_API_KEY", None) if necesita_api_externa else None) if es_anim else None
+                    if e_es_anim is None and tmdb_e and tmdb_e.get("genres"):
+                        e_es_anim = any("animat" in g for g in tmdb_e["genres"])
+                    if j_es_anim is None and tmdb_j and tmdb_j.get("genres"):
+                        j_es_anim = any("animat" in g for g in tmdb_j["genres"])
+
+                    # PRIORIDAD 1: Si el disco/carpeta es de Animación, prohibir sugerencias de imagen real
+                    if es_anim and e_es_anim is False and j_es_anim is False:
+                        categoria = "Ambos dudosos / Revisar"
+                        razon = f"⚠ [Disco Animación: {info_anim}] Ambos asignaron imagen real ('{e_name_es}' / '{j_name_es}')."
+                        sugerencia = "Identificar manualmente como Anime/Animación"
+                        nuevo_nombre = None
+                        reparable = False
+                    elif es_anim and e_es_anim is False and j_es_anim is True:
+                        if desproporcion_j or sim_jf < 0.55 or (diff_min_j is not None and diff_min_j > 15):
+                            categoria = "Ambos dudosos / Revisar"
+                            razon = f"⚠ [Disco Animación: {info_anim}] JF puso '{j_name_es}' (título/metraje no cuadra con disco); Emby puso imagen real."
+                            sugerencia = "No usar ficha JF (título/duración distintos). Identificar manualmente."
+                            nuevo_nombre = None
+                        else:
+                            categoria = "Falso positivo en EMBY"
+                            razon = f"✔ [Disco Animación: {info_anim}] JF acertó animación ('{j_name_es}'); Emby puso imagen real ('{e_name_es}')."
+                            nuevo_nombre = self._calcular_nuevo_nombre(path, j_name_es, j_year, j_ids)
+                            sugerencia = f"Renombrar a: {nuevo_nombre}" if nuevo_nombre else f"Usar ficha JF: '{j_name_es}'"
+                    elif es_anim and j_es_anim is False and e_es_anim is True:
+                        if desproporcion_e or sim_emby < 0.55 or (diff_min_e is not None and diff_min_e > 15):
+                            categoria = "Ambos dudosos / Revisar"
+                            razon = f"⚠ [Disco Animación: {info_anim}] Emby puso '{e_name_es}' (título/metraje no cuadra con disco); JF puso imagen real."
+                            sugerencia = "No usar ficha Emby (título/duración distintos). Identificar manualmente."
+                            nuevo_nombre = None
+                            reparable = False
+                        else:
+                            categoria = "Falso positivo en JELLYFIN"
+                            razon = f"✔ [Disco Animación: {info_anim}] Emby acertó animación ('{e_name_es}'); JF puso imagen real ('{j_name_es}')."
+                            nuevo_nombre = self._calcular_nuevo_nombre(path, e_name_es, e_year, e_ids)
+                            sugerencia = f"Renombrar a: {nuevo_nombre}" if nuevo_nombre else f"Usar ficha Emby: '{e_name_es}'"
+                    elif es_anim and (e_es_anim is False or j_es_anim is False):
+                        categoria = "Ambos dudosos / Revisar"
+                        razon = f"⚠ [Disco Animación: {info_anim}] Uno puso imagen real y el otro no tiene género confirmado."
+                        sugerencia = "Revisar e identificar manualmente como Anime/Animación"
+                        nuevo_nombre = None
+                        reparable = False
+                    elif tiene_corruptos and not sin_identificar and not id_distinto:
                         categoria = "Archivos corruptos / 0 bytes"
                         razon = f"⚠ {len(corruptos_list)} archivo(s) corrupto(s) o < 1 MB detectado(s)."
                         sugerencia = "Clic derecho -> Ver episodios ignorados / mal nombrados / corruptos"
@@ -757,9 +846,6 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
                         razon = f"Metraje disco: {duracion_real}m | Revisar IDs." if duracion_real else "IDs distintos y títulos ambiguos."
                         sugerencia = "Identificar manualmente en ambos servidores"
 
-                    es_anim, info_anim = self._es_ruta_animacion(path)
-                    if es_anim:
-                        razon = f"[Animación: {info_anim}] " + razon
                     info_metraje = (
                         f"Duración real en disco: {duracion_real or '?'} min  |  "
                         f"Emby: {tmdb_e['runtime'] if tmdb_e and tmdb_e['runtime'] else '?'} min ('{e_name_es}')  |  "
@@ -777,6 +863,7 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
                         "emby": f"{e_name_es} ({e_year})".replace(" ()", ""),
                         "jellyfin": f"{j_name_es} ({j_year})".replace(" ()", ""),
                         "ruta": path,
+                        "disco_etiqueta": etiqueta_vol,
                         "emby_ids": str(e_ids),
                         "jf_ids": str(j_ids),
                         "razon": razon,
@@ -1079,16 +1166,32 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
         else:
             messagebox.showwarning("Directorio no encontrado", f"No se encontró el directorio:\n{directorio}")
 
+    def _formatear_ficha_completa(self, item):
+        ruta = item.get("ruta", "—")
+        unidad = os.path.splitdrive(ruta)[0] if ruta and ruta != "—" else ""
+        etiq = item.get("disco_etiqueta") or self._obtener_etiqueta_unidad(ruta)
+        es_anim, info_anim = self._es_ruta_animacion(ruta)
+        disco_str = f"{unidad}\\ [{etiq}]" if (unidad and etiq) else (f"{unidad}\\" if unidad else "Desconocido")
+        if es_anim:
+            disco_str += f"  -->  TIPO DETECTADO: ANIMACIÓN ({info_anim})"
+        netflix_txt = item.get("netflix_info", "No analizado")
+        return (
+            f"Archivo/Carpeta : {item.get('archivo', '—')}  [{item.get('tipo', '?')}]\n"
+            f"Disco Duro      : {disco_str}\n"
+            f"Ruta completa   : {ruta}\n"
+            f"Años (D/E/JF/Px): Disco {item.get('anio_disco','—')} | Emby {item.get('anio_emby','—')} | JF {item.get('anio_jf','—')} | Plex {item.get('anio_plex','—')}\n"
+            f"Episodios       : Disco {item.get('ep_disco','—')} | Emby {item.get('ep_emby','—')} | JF {item.get('ep_jf','—')} | Plex {item.get('ep_plex','—')}\n"
+            f"Metraje y Tít.  : {item.get('info_metraje', '—')}\n"
+            f"IDs y Netflix   : Emby {item.get('emby_ids','{}')} | JF {item.get('jf_ids','{}')} | Netflix: {netflix_txt}\n"
+            f"Diagnóstico     : {item.get('razon', '—')}  -->  {item.get('sugerencia', '—')}"
+        )
+
     def mostrar_detalle(self, event):
         seleccion = self.tree.selection()
         if not seleccion:
             return
         item = self.discrepancias[int(seleccion[0])]
-        texto = (
-            f"Ruta en disco:  {item['ruta']}\n"
-            f"{item['info_metraje']}\n"
-            f"IDs Emby/JF:    {item['emby_ids']}  |  {item['jf_ids']}   -->   {item['sugerencia']}"
-        )
+        texto = self._formatear_ficha_completa(item)
         self.txt_detalle.config(state=tk.NORMAL)
         self.txt_detalle.delete("1.0", tk.END)
         self.txt_detalle.insert(tk.END, texto)

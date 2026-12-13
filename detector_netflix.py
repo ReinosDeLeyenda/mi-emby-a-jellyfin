@@ -24,6 +24,44 @@ class DetectorNetflixMixin:
             self._ocr_reader = easyocr.Reader(["en"], gpu=False, verbose=False)
         return self._ocr_reader
 
+    def _es_ficha_animacion(self, item_srv, item_type, ids_dict, api_key):
+        """Comprueba si la ficha es de Animación usando los géneros de Emby/JF y, si hay clave, TMDB"""
+        generos_srv = [g.lower() for g in item_srv.get("Genres", [])]
+        if generos_srv:
+            return any(k in g for g in generos_srv for k in ("animat", "animac", "anime"))
+        return self._es_ficha_animacion_tmdb(item_type, ids_dict, api_key)
+
+    def _es_ficha_animacion_tmdb(self, item_type, ids_dict, api_key):
+        """Devuelve True si la ficha de TMDB tiene género Animación (ID 16), False si es imagen real, None si no se puede comprobar"""
+        if not api_key or not ids_dict or not ids_dict.get("Tmdb"):
+            return None
+        cache = getattr(self, "_tmdb_anim_cache", None)
+        if cache is None:
+            self._tmdb_anim_cache = {}
+            cache = self._tmdb_anim_cache
+
+        ep = "movie" if item_type == "Movie" else "tv"
+        key = (ep, str(ids_dict["Tmdb"]))
+        if key in cache:
+            return cache[key]
+
+        try:
+            import requests
+            r = requests.get(
+                f"https://themoviedb.org{ep}/{ids_dict['Tmdb']}",
+                params={"api_key": api_key, "language": "es-ES"},
+                timeout=4
+            )
+            if r.status_code == 200:
+                generos = [g.get("id") for g in r.json().get("genres", [])]
+                es_anim = 16 in generos
+                cache[key] = es_anim
+                return es_anim
+        except Exception:
+            pass
+        cache[key] = None
+        return None
+
     def _obtener_etiqueta_unidad(self, ruta):
         if not ruta or os.name != "nt":
             return ""

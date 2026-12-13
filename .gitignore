@@ -2,3 +2,6 @@
 __pycache__/
 *.pyc
 capturas_netflix/
+api_cache.json
+capturas_netflix/
+
