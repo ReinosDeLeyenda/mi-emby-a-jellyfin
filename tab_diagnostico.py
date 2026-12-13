@@ -18,6 +18,7 @@ from diag_renombrar import RenombrarMixin
 from diag_auditoria_disco import AuditoriaDiscoMixin
 from diag_consultas import ConsultasMixin
 from diag_motor import MotorComparacionMixin
+from diag_duplicados import DuplicadosMixin
 from detector_netflix import DetectorNetflixMixin
 
 def similitud(a, b):
@@ -32,7 +33,7 @@ def similitud(a, b):
 def limpiar_nombre_windows(nombre):
     return re.sub(r'[<>:"/\\|?*]', "", nombre).strip()
 
-class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin, OpcionesAPIsMixin, RepararMixin, RenombrarMixin, AuditoriaDiscoMixin, ConsultasMixin, MotorComparacionMixin):
+class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin, OpcionesAPIsMixin, RepararMixin, RenombrarMixin, AuditoriaDiscoMixin, ConsultasMixin, MotorComparacionMixin, DuplicadosMixin):
     def __init__(self, parent):
         self.parent = parent
         self.discrepancias = []
@@ -80,6 +81,10 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin, OpcionesAPIsMixi
         )
         self.btn_renombrar.pack(fill=tk.X, pady=(0, 6))
 
+        ttk.Button(
+            right_bar, text="👯 Buscar Duplicados", command=self.iniciar_busqueda_duplicados, width=24
+        ).pack(fill=tk.X, pady=(0, 6))
+
         self.btn_exportar = ttk.Button(
             right_bar, text="💾 Exportar CSV", command=self.exportar_csv, state=tk.DISABLED, width=24
         )
@@ -101,7 +106,10 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin, OpcionesAPIsMixi
                 "Falso positivo en EMBY",
                 "Falso positivo en JELLYFIN",
                 "Jellyfin sin IDs (sin escanear)",
-                "Ambos dudosos / Revisar"
+                "Ambos dudosos / Revisar",
+                "Auto-reparables (API)",
+                "Renombrables (ES + ID)",
+                "Auto-reparables + Renombrables"
             ],
             state="readonly",
             width=32
@@ -281,6 +289,9 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin, OpcionesAPIsMixi
                 filtro == "Todos" or
                 (filtro == "Solo Series" and d.get("tipo") == "Series") or (filtro == "Series con exceso de capítulos" and d.get("exceso_eps")) or (filtro == "Episodios mal nombrados" and d.get("mal_nombrados")) or (filtro == "Archivos corruptos / 0 bytes" and d.get("corruptos")) or
                 (filtro == "Solo Películas" and d.get("tipo") == "Movie") or
+                (filtro == "Auto-reparables (API)" and bool(d.get("reparable"))) or
+                (filtro == "Renombrables (ES + ID)" and bool(d.get("nuevo_nombre"))) or
+                (filtro == "Auto-reparables + Renombrables" and (bool(d.get("reparable")) or bool(d.get("nuevo_nombre")))) or
                 d["categoria"] == filtro
             )
             if coincide:
