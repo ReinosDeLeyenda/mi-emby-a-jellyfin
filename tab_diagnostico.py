@@ -11,6 +11,8 @@ import requests
 import settings
 from estimador import EstimadorTiempo
 from detector_netflix import DetectorNetflixMixin
+from tooltip_detalle import TooltipDetalleMixin
+from detector_netflix import DetectorNetflixMixin
 
 def similitud(a, b):
     a_clean = re.sub(r"[\(\[\{].*?[\)\]\}]|[^a-zA-Z0-9áéíóúñÁÉÍÓÚÑ ]", " ", a.lower())
@@ -24,7 +26,7 @@ def similitud(a, b):
 def limpiar_nombre_windows(nombre):
     return re.sub(r'[<>:"/\\|?*]', "", nombre).strip()
 
-class TabDiagnostico(DetectorNetflixMixin):
+class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
     def __init__(self, parent):
         self.parent = parent
         self.discrepancias = []
@@ -35,44 +37,49 @@ class TabDiagnostico(DetectorNetflixMixin):
         self._construir_ui()
 
     def _construir_ui(self):
-        top_frame = ttk.Frame(self.parent, padding=10)
-        top_frame.pack(fill=tk.X)
+        # Contenedor principal dividido: Área izquierda (tabla + filtros) y Barra derecha (botones en vertical)
+        main_body = ttk.Frame(self.parent)
+        main_body.pack(fill=tk.BOTH, expand=True)
 
-        tmdb_estado = "TMDB es-ES + Metraje: ACTIVO" if settings.TMDB_API_KEY else "Proxy TMDB vía Jellyfin (es-ES) + Año Disco"
-        self.lbl_titulo = ttk.Label(
-            top_frame,
-            text=f"Auditoría Cruzada ({tmdb_estado})",
-            font=("Segoe UI", 10, "bold")
+        left_area = ttk.Frame(main_body)
+        left_area.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        right_bar = ttk.LabelFrame(main_body, text="Acciones", padding=8)
+        right_bar.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 8), pady=8)
+
+        # Botones apilados en vertical
+        self.btn_analizar = ttk.Button(
+            right_bar, text="▶ Analizar", command=self.iniciar_analisis, width=24
         )
-        self.lbl_titulo.pack(side=tk.LEFT)
+        self.btn_analizar.pack(fill=tk.X, pady=(0, 6))
 
         ttk.Button(
-            top_frame, text="🔑 API Key TMDB", command=self.configurar_tmdb_key
-        ).pack(side=tk.LEFT, padx=(10, 0))
+            right_bar, text="🔑 API Key TMDB", command=self.configurar_tmdb_key, width=24
+        ).pack(fill=tk.X, pady=(0, 6))
 
-        ttk.Button(top_frame, text="🎬 Detectar Netflix (3s)", command=self.iniciar_escaneo_netflix_carpeta).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(
+            right_bar, text="🎬 Detectar Netflix (3s)", command=self.iniciar_escaneo_netflix_carpeta, width=24
+        ).pack(fill=tk.X, pady=(0, 12))
 
-        self.btn_exportar = ttk.Button(
-            top_frame, text="Exportar CSV", command=self.exportar_csv, state=tk.DISABLED
-        )
-        self.btn_exportar.pack(side=tk.RIGHT, padx=(5, 0))
-
-        self.btn_renombrar = ttk.Button(
-            top_frame, text="🏷 Renombrar en Disco (ES + ID)", command=self.iniciar_renombrado, state=tk.DISABLED
-        )
-        self.btn_renombrar.pack(side=tk.RIGHT, padx=(5, 0))
+        ttk.Separator(right_bar, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=(0, 12))
 
         self.btn_reparar = ttk.Button(
-            top_frame, text="⚡ Auto-reparar Vacíos (API)", command=self.iniciar_autoreparacion, state=tk.DISABLED
+            right_bar, text="⚡ Auto-reparar Vacíos", command=self.iniciar_autoreparacion, state=tk.DISABLED, width=24
         )
-        self.btn_reparar.pack(side=tk.RIGHT, padx=(5, 0))
+        self.btn_reparar.pack(fill=tk.X, pady=(0, 6))
 
-        self.btn_analizar = ttk.Button(
-            top_frame, text="▶ Analizar", command=self.iniciar_analisis
+        self.btn_renombrar = ttk.Button(
+            right_bar, text="🏷 Renombrar (ES + ID)", command=self.iniciar_renombrado, state=tk.DISABLED, width=24
         )
-        self.btn_analizar.pack(side=tk.RIGHT)
+        self.btn_renombrar.pack(fill=tk.X, pady=(0, 6))
 
-        filter_frame = ttk.Frame(self.parent, padding=(10, 0, 10, 6))
+        self.btn_exportar = ttk.Button(
+            right_bar, text="💾 Exportar CSV", command=self.exportar_csv, state=tk.DISABLED, width=24
+        )
+        self.btn_exportar.pack(fill=tk.X, pady=(0, 6))
+
+        # Barra de filtro compacta arriba
+        filter_frame = ttk.Frame(left_area, padding=(10, 8, 10, 6))
         filter_frame.pack(fill=tk.X)
 
         ttk.Label(filter_frame, text="Filtrar diagnóstico:", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
@@ -90,56 +97,65 @@ class TabDiagnostico(DetectorNetflixMixin):
                 "Ambos dudosos / Revisar"
             ],
             state="readonly",
-            width=30
+            width=32
         )
         cb_filtro.pack(side=tk.LEFT, padx=8)
         cb_filtro.bind("<<ComboboxSelected>>", lambda e: self._aplicar_filtro())
 
-        self.progress = ttk.Progressbar(self.parent, mode="indeterminate")
+        self.progress = ttk.Progressbar(left_area, mode="indeterminate")
         self.progress.pack(fill=tk.X, padx=10)
 
-        table_frame = ttk.Frame(self.parent, padding=10)
+        table_frame = ttk.Frame(left_area, padding=10)
         table_frame.pack(fill=tk.BOTH, expand=True)
 
         cols_def = [
-            ("tipo", "Tipo", 52),
-            ("anio_disco", "Año Disco", 68),
+            ("tipo", "Tipo", 55, False),
+            ("anio_disco", "Año Disco", 72, False),
         ]
         if self.usar_emby:
-            cols_def.append(("anio_emby", "Año Emby", 68))
+            cols_def.append(("anio_emby", "Año Emby", 72, False))
         if self.usar_jf:
-            cols_def.append(("anio_jf", "Año JF", 62))
+            cols_def.append(("anio_jf", "Año JF", 65, False))
         if self.usar_plex:
-            cols_def.append(("anio_plex", "Año Plex", 65))
+            cols_def.append(("anio_plex", "Año Plex", 68, False))
 
-        cols_def.append(("ep_disco", "Ep. Disco", 65))
+        cols_def.append(("ep_disco", "Ep. Disco", 68, False))
         if self.usar_emby:
-            cols_def.append(("ep_emby", "Ep. Emby", 65))
+            cols_def.append(("ep_emby", "Ep. Emby", 68, False))
         if self.usar_jf:
-            cols_def.append(("ep_jf", "Ep. JF", 58))
+            cols_def.append(("ep_jf", "Ep. JF", 60, False))
         if self.usar_plex:
-            cols_def.append(("ep_plex", "Ep. Plex", 62))
+            cols_def.append(("ep_plex", "Ep. Plex", 65, False))
 
         cols_def.extend([
-            ("archivo", "Nombre Real (Disco)", 155),
-            ("emby", "En Emby", 145),
-            ("jellyfin", "En Jellyfin", 145),
-            ("razon", "Diagnóstico", 195),
-            ("sugerencia", "Acción Recomendada (ES)", 205),
+            ("archivo", "Nombre Real (Disco)", 180, True),
+            ("emby", "En Emby", 160, True),
+            ("jellyfin", "En Jellyfin", 160, True),
+            ("razon", "Diagnóstico", 220, True),
+            ("sugerencia", "Acción Recomendada (ES)", 220, True),
         ])
 
         columnas = [c[0] for c in cols_def]
         self.tree = ttk.Treeview(table_frame, columns=columnas, show="headings", selectmode="extended")
 
-        for col, txt, w in cols_def:
+        for col, txt, w, estirar in cols_def:
             self.tree.heading(col, text=txt)
-            self.tree.column(col, width=w, anchor=tk.CENTER if col.startswith(("anio_", "ep_")) or col == "tipo" else tk.W)
+            self.tree.column(
+                col,
+                width=w,
+                minwidth=w if not estirar else 100,
+                stretch=estirar,
+                anchor=tk.CENTER if not estirar else tk.W
+            )
 
         scroll_y = ttk.Scrollbar(table_frame, orient=tk.VERTICAL, command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll_y.set)
+        scroll_x = ttk.Scrollbar(table_frame, orient=tk.HORIZONTAL, command=self.tree.xview)
+        self.tree.configure(yscrollcommand=scroll_y.set, xscrollcommand=scroll_x.set)
         settings.habilitar_orden_treeview(self.tree)
-        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
         scroll_y.pack(side=tk.RIGHT, fill=tk.Y)
+        scroll_x.pack(side=tk.BOTTOM, fill=tk.X)
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.tree.bind("<<TreeviewSelect>>", self.mostrar_detalle)
 
         self.context_menu = tk.Menu(self.parent, tearoff=0)
@@ -150,11 +166,13 @@ class TabDiagnostico(DetectorNetflixMixin):
         self.context_menu.add_command(label="🎬 Comprobar si es de Netflix (3s)", command=self.comprobar_netflix_seleccion)
         self.tree.bind("<Button-3>", self.mostrar_menu_contextual)
 
-        detail_frame = ttk.LabelFrame(self.parent, text="Detalle técnico (Metraje, Títulos ES y Rutas)", padding=10)
-        detail_frame.pack(fill=tk.X, padx=10, pady=(0, 10))
+        detail_frame = ttk.LabelFrame(self.parent, text="Detalle técnico (Metraje, Títulos ES y Rutas)", padding=8)
+        detail_frame.pack(fill=tk.X, padx=10, pady=(0, 8))
 
-        self.txt_detalle = tk.Text(detail_frame, height=4, wrap=tk.WORD, state=tk.DISABLED, bg="#f4f4f4")
+        self.txt_detalle = tk.Text(detail_frame, height=7, wrap=tk.WORD, state=tk.DISABLED, bg="#f4f4f4", font=("Consolas", 9))
         self.txt_detalle.pack(fill=tk.X)
+        self.tree.bind("<Motion>", self._on_tree_motion)
+        self.tree.bind("<Leave>", self._ocultar_tooltip)
 
         self.status_var = tk.StringVar(value="Listo. Pulsa 'Analizar' para comenzar.")
         ttk.Label(
@@ -194,8 +212,6 @@ class TabDiagnostico(DetectorNetflixMixin):
         except Exception as e:
             messagebox.showwarning("Aviso", f"Aplicada en sesión actual, pero no se pudo escribir en config.py:\n{e}")
 
-        estado = "TMDB es-ES + Metraje: ACTIVO" if nueva else "Proxy TMDB vía Jellyfin (es-ES) + Año Disco"
-        self.lbl_titulo.config(text=f"Auditoría Cruzada ({estado})")
         messagebox.showinfo("TMDB Actualizado", "Clave de TMDB guardada correctamente. Pulsa 'Analizar' para aplicarla.")
 
     def iniciar_analisis(self):
@@ -568,8 +584,16 @@ class TabDiagnostico(DetectorNetflixMixin):
                 j_ids = j_item.get("ProviderIds", {})
 
                 sin_identificar = not j_ids
-                id_distinto = (
-                    (e_ids.get("Tmdb") and j_ids.get("Tmdb") and e_ids.get("Tmdb") != j_ids.get("Tmdb")) or
+                id_igual = bool(
+                    (e_ids.get("Tmdb") and j_ids.get("Tmdb") and str(e_ids.get("Tmdb")) == str(j_ids.get("Tmdb"))) or
+                    (e_ids.get("Tvdb") and j_ids.get("Tvdb") and str(e_ids.get("Tvdb")) == str(j_ids.get("Tvdb"))) or
+                    (e_ids.get("Imdb") and j_ids.get("Imdb") and str(e_ids.get("Imdb")) == str(j_ids.get("Imdb")))
+                )
+                id_distinto = (not id_igual) and (
+                    (e_ids.get("Tmdb") and j_ids.get("Tmdb") and str(e_ids.get("Tmdb")) != str(j_ids.get("Tmdb"))) or
+                    (e_ids.get("Tvdb") and j_ids.get("Tvdb") and str(e_ids.get("Tvdb")) != str(j_ids.get("Tvdb"))) or
+                    (e_ids.get("Imdb") and j_ids.get("Imdb") and str(e_ids.get("Imdb")) != str(j_ids.get("Imdb")))
+                ) and e_ids.get("Tmdb") != j_ids.get("Tmdb")) or
                     (e_ids.get("Imdb") and j_ids.get("Imdb") and e_ids.get("Imdb") != j_ids.get("Imdb"))
                 )
 
@@ -716,12 +740,12 @@ class TabDiagnostico(DetectorNetflixMixin):
                             sugerencia = f"Auto-reparar / Renombrar: {nuevo_nombre}" if nuevo_nombre else f"Auto-reparar ({e_ids})"
                         else:
                             sugerencia = "Revisar scrapers o identificar manualmente"
-                    elif sim_emby < 0.45 and sim_jf >= 0.65 and not jf_imposible and not metraje_j_mal:
+                    elif not id_igual and sim_emby < 0.45 and sim_jf >= 0.65 and not jf_imposible and not metraje_j_mal:
                         categoria = "Falso positivo en EMBY"
                         razon = "⚠ Falso positivo en EMBY (Jellyfin acertó)."
                         nuevo_nombre = self._calcular_nuevo_nombre(path, j_name_es, j_year, j_ids)
                         sugerencia = f"Renombrar a: {nuevo_nombre}" if nuevo_nombre else f"Corregir en EMBY ('{j_name_es}')"
-                    elif sim_jf < 0.45 and sim_emby >= 0.65 and not emby_imposible and not metraje_e_mal:
+                    elif not id_igual and sim_jf < 0.45 and sim_emby >= 0.65 and not emby_imposible and not metraje_e_mal:
                         categoria = "Falso positivo en JELLYFIN"
                         razon = "Falso positivo en JELLYFIN (Emby acertó)."
                         nuevo_nombre = self._calcular_nuevo_nombre(path, e_name_es, e_year, e_ids)
@@ -735,6 +759,9 @@ class TabDiagnostico(DetectorNetflixMixin):
                         razon = f"Metraje disco: {duracion_real}m | Revisar IDs." if duracion_real else "IDs distintos y títulos ambiguos."
                         sugerencia = "Identificar manualmente en ambos servidores"
 
+                    es_anim, info_anim = self._es_ruta_animacion(path)
+                    if es_anim:
+                        razon = f"[Animación: {info_anim}] " + razon
                     info_metraje = (
                         f"Duración real en disco: {duracion_real or '?'} min  |  "
                         f"Emby: {tmdb_e['runtime'] if tmdb_e and tmdb_e['runtime'] else '?'} min ('{e_name_es}')  |  "
