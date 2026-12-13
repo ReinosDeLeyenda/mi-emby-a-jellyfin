@@ -593,8 +593,6 @@ class TabDiagnostico(DetectorNetflixMixin, TooltipDetalleMixin):
                     (e_ids.get("Tmdb") and j_ids.get("Tmdb") and str(e_ids.get("Tmdb")) != str(j_ids.get("Tmdb"))) or
                     (e_ids.get("Tvdb") and j_ids.get("Tvdb") and str(e_ids.get("Tvdb")) != str(j_ids.get("Tvdb"))) or
                     (e_ids.get("Imdb") and j_ids.get("Imdb") and str(e_ids.get("Imdb")) != str(j_ids.get("Imdb")))
-                ) and e_ids.get("Tmdb") != j_ids.get("Tmdb")) or
-                    (e_ids.get("Imdb") and j_ids.get("Imdb") and e_ids.get("Imdb") != j_ids.get("Imdb"))
                 )
 
                 tipo_item = e_item.get("Type")
